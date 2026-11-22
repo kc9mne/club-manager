@@ -144,6 +144,7 @@ export function listMembers(db: DB, opts: MemberQuery): MemberRow[] {
     `SELECT m.*, h.name AS household_name,
             ms.status AS membership_status, mt.name AS membership_type_name,
             ms.dues_cents, ms.amount_paid_cents,
+            COALESCE(mt.required_work_hours, 0) AS required_hours,
             COALESCE(wh.hours, 0) AS work_hours
        FROM member m
        JOIN household h ON h.id = m.household_id

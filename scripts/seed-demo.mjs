@@ -84,7 +84,7 @@ for (const [hhName, members, typeName, status, paid, method, ref] of people) {
 const BANK = 101, UNDEPOSITED = 103, OPENING_EQUITY = 200
 
 L.postEntry(db, {
-  entry_date: `${Y}-01-01`, memo: 'Opening balance', source: 'opening',
+  entry_date: `${Y - 1}-01-01`, memo: 'Opening balance', source: 'opening',
   lines: [
     { account_id: BANK, debit_cents: 1025319 },
     { account_id: OPENING_EQUITY, credit_cents: 1025319 }
@@ -127,6 +127,47 @@ const expenses = [
 for (const [date, payee, acct, cents, ref, memo] of expenses) {
   L.postEntry(db, {
     entry_date: date, payee, reference: ref, memo,
+    lines: [
+      { account_id: acct, debit_cents: cents },
+      { account_id: BANK, credit_cents: cents }
+    ]
+  })
+}
+
+// A prior year, so the year-on-year page has something to compare against.
+// Slightly different figures, and one account that did not exist last year.
+const PY = Y - 1
+const priorIncome = [
+  [`${PY}-01-20`, 'Renewals', [[302, 15000, 'member']]],
+  [`${PY}-03-11`, 'Renewals', [[301, 18000, 'member']]],
+  [`${PY}-05-06`, 'Open shoot - gate', [[322, 18500, 'nonmember'], [321, 7500, 'member']]],
+  [`${PY}-06-23`, 'Food stand', [[341, 39000, 'nonmember']]],
+  [`${PY}-07-21`, 'Raffle tickets', [[342, 36000, 'nonmember']]],
+  [`${PY}-08-05`, 'Range punch cards', [[313, 9000, 'member']]]
+]
+for (const [date, who, splits] of priorIncome) {
+  const total = splits.reduce((a, [, c]) => a + c, 0)
+  L.postEntry(db, {
+    entry_date: date, payee: who, memo: who,
+    lines: [
+      { account_id: BANK, debit_cents: total },
+      ...splits.map(([acct, cents, scope]) => ({ account_id: acct, credit_cents: cents, member_scope: scope }))
+    ]
+  })
+}
+const priorExpenses = [
+  [`${PY}-01-12`, 'Ammunition supplier', 441, 29800],
+  [`${PY}-02-19`, 'Tax preparer', 401, 2500],
+  [`${PY}-03-06`, 'Grange Insurance', 410, 138000],
+  [`${PY}-05-14`, 'Target supplier', 442, 15200],
+  [`${PY}-06-12`, 'Food stand stock', 450, 17400],
+  [`${PY}-07-02`, 'Raffle prize', 450, 48000],
+  [`${PY}-08-18`, 'Mowing contractor', 446, 30000],
+  [`${PY}-09-03`, 'Associated Bank', 480, 1111]
+]
+for (const [date, payee, acct, cents] of priorExpenses) {
+  L.postEntry(db, {
+    entry_date: date, payee, memo: payee,
     lines: [
       { account_id: acct, debit_cents: cents },
       { account_id: BANK, credit_cents: cents }

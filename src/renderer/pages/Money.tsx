@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { api, type Account, type MemberScope, type RegisterRow } from '../api.ts'
-import { Chip, Drawer, Empty, ErrorBar, Field, MoneyInput, Notice, fmtDate, fmtMoney, useAsync }
+import { Chip, Drawer, Empty, ErrorBar, Field, MoneyInput, Notice, fmtDate, fmtDateTime, fmtMoney, useAsync }
   from '../components/ui.tsx'
 
 type Kind = 'in' | 'out' | 'transfer'
@@ -88,6 +88,28 @@ export default function Money() {
   )
   const [draft, setDraft] = useState<Draft | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const settings = useAsync(() => api.getSettings(), [])
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+
+  const clubName = settings.data?.['club_name'] || 'Club'
+  const accountName = banks.find((b) => b.id === active)?.name ?? 'Account'
+
+  const savePdf = async () => {
+    setSaving(true)
+    setSaved(null)
+    try {
+      const safe = `${clubName} ${accountName} register`.replace(/[\/:*?"<>|]/g, '-')
+      const r = await window.bfm.savePdf({
+        suggestedName: `${safe}.pdf`,
+        title: `${clubName} - ${accountName}`,
+        landscape: true
+      })
+      if (r) setSaved(r.path)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const balance = rows.data?.length ? rows.data[rows.data.length - 1]!.running_cents : 0
   const uncleared = (rows.data ?? []).filter((r) => !r.cleared_on).length
@@ -129,11 +151,32 @@ export default function Money() {
             bookkeeping happens behind the scenes.
           </p>
         </div>
-        <button className="btn-primary" disabled={!active}
-                onClick={() => { setError(null); setDraft(emptyDraft(active ?? '')) }}>
-          Record a transaction
-        </button>
+        <div className="row">
+          <button className="btn-primary" disabled={!active}
+                  onClick={() => { setError(null); setDraft(emptyDraft(active ?? '')) }}>
+            Record a transaction
+          </button>
+          <button disabled={!active || saving} onClick={() => void savePdf()}>
+            {saving ? 'Making the PDF...' : 'Save as PDF'}
+          </button>
+        </div>
       </div>
+
+      {/* only on paper and in the PDF */}
+      <div className="print-only print-head">
+        <div className="club">{clubName}</div>
+        <div className="what">{accountName} &mdash; register</div>
+        <div className="when">
+          Balance {fmtMoney(balance)}. Prepared {fmtDateTime(new Date().toISOString())}.
+        </div>
+      </div>
+
+      {saved && (
+        <Notice kind="ok" title="PDF saved">
+          <span className="mono small">{saved}</span>{' '}
+          <button className="btn-link" onClick={() => void window.bfm.openPath(saved)}>Open it</button>
+        </Notice>
+      )}
 
       <ErrorBar error={error ?? accounts.error ?? rows.error} />
 

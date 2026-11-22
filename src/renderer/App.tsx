@@ -11,20 +11,24 @@ import Settings from './pages/Settings.tsx'
 import Activity from './pages/Activity.tsx'
 import Money from './pages/Money.tsx'
 import Statement from './pages/Statement.tsx'
+import Comparison from './pages/Comparison.tsx'
+import Hours from './pages/Hours.tsx'
 import Accounts from './pages/Accounts.tsx'
 import SetupWizard from './pages/SetupWizard.tsx'
 import SignIn from './pages/SignIn.tsx'
 
 export type Page =
   | 'dashboard' | 'members' | 'dues' | 'money' | 'statement'
-  | 'import' | 'accounts' | 'backup' | 'settings' | 'activity'
+  | 'comparison' | 'hours' | 'import' | 'accounts' | 'backup' | 'settings' | 'activity'
 
 const NAV: Array<{ id: Page; label: string }> = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'members', label: 'Members' },
   { id: 'dues', label: 'Dues & Renewals' },
+  { id: 'hours', label: 'Work hours' },
   { id: 'money', label: 'Money' },
-  { id: 'statement', label: 'Monthly statement' }
+  { id: 'statement', label: 'Monthly statement' },
+  { id: 'comparison', label: 'Year on year' }
 ]
 
 const NAV_TOOLS: Array<{ id: Page; label: string }> = [
@@ -45,10 +49,12 @@ function visibleTo(who: SignedIn, page: Page): boolean {
     case 'settings':
       return has('admin') || has('books:write')
     case 'statement':
+    case 'comparison':
       return has('reports:read')
     case 'import':
       return has('members:write')
     case 'members':
+    case 'hours':
       return has('members:write') || has('hours:write')
     case 'dues':
       return has('payments:write')
@@ -170,6 +176,8 @@ export default function App() {
         {page === 'dues' && <Dues termYear={termYear} />}
         {page === 'money' && <Money />}
         {page === 'statement' && <Statement />}
+        {page === 'comparison' && <Comparison />}
+        {page === 'hours' && <Hours termYear={termYear} />}
         {page === 'accounts' && <Accounts />}
         {page === 'import' && <ImportWizard onDone={() => setPage('members')} />}
         {page === 'backup' && <Backup settings={settings.data} onSettingsChanged={() => settings.reload()} />}

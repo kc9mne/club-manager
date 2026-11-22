@@ -301,3 +301,168 @@ export function nonMemberIncome(db: DB, from: string, to: string): NonMemberInco
     byAccount: rows
   }
 }
+
+// ------------------------------------------------------- year over year
+export interface YearWindow { label: string; from: string; to: string }
+
+export interface ComparisonLine {
+  id: number
+  depth: number
+  code: string
+  name: string
+  type: AccountType
+  isParent: boolean
+  /** One figure per year window, oldest first. */
+  amounts: number[]
+  /** Newest year against the one before it. */
+  change: number
+  changePercent: number | null
+}
+
+export interface ComparisonSection {
+  title: string
+  lines: ComparisonLine[]
+  totals: number[]
+}
+
+export interface MonthPoint {
+  month: number
+  label: string
+  /** Net for that month, one per year window. */
+  net: number[]
+  income: number[]
+  expense: number[]
+}
+
+export interface Comparison {
+  years: YearWindow[]
+  income: ComparisonSection
+  expenses: ComparisonSection
+  net: number[]
+  monthly: MonthPoint[]
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+function previousYearStart(start: string): string {
+  const d = new Date(`${start}T00:00:00Z`)
+  d.setUTCFullYear(d.getUTCFullYear() - 1)
+  return d.toISOString().slice(0, 10)
+}
+
+/**
+ * The same accounts side by side across several financial years.
+ *
+ * Only years that actually contain something are returned -- a club in its
+ * first year should see one column, not two empty ones implying it lost
+ * everything.
+ */
+export function buildComparison(
+  db: DB, anchor: string, fiscalStartMonth = 1, wanted = 3
+): Comparison {
+  const windows: YearWindow[] = []
+  let start = fiscalYearStart(anchor, fiscalStartMonth)
+  for (let i = 0; i < Math.max(1, wanted); i++) {
+    windows.unshift({ label: fiscalYearLabel(start), from: start, to: fiscalYearEnd(start) })
+    start = previousYearStart(start)
+  }
+
+  const hasActivity = (w: YearWindow): boolean =>
+    (db.prepare(
+      `SELECT COUNT(*) c FROM journal_entry
+        WHERE deleted_at IS NULL AND entry_date >= ? AND entry_date <= ?`
+    ).get(w.from, w.to) as { c: number }).c > 0
+
+  // keep the newest window even when empty, so the page is never blank
+  const years = windows.filter((w, i) => i === windows.length - 1 || hasActivity(w))
+
+  const accounts = listAccounts(db, { includeInactive: true })
+  const byParent = forest(accounts)
+  const totalsPerYear = years.map((w) => accountTotals(db, { from: w.from, to: w.to }))
+
+  const section = (title: string, type: AccountType): ComparisonSection => {
+    const lines: ComparisonLine[] = []
+
+    const visit = (a: Account, depth: number): number[] => {
+      const kids = byParent.get(a.id) ?? []
+      const own = totalsPerYear.map((t) => {
+        const v = t.get(a.id)
+        return v ? signedBalance(a.type, v.debit, v.credit) : 0
+      })
+
+      const line: ComparisonLine = {
+        id: a.id, depth, code: a.code, name: a.name, type: a.type,
+        isParent: kids.length > 0, amounts: own.slice(), change: 0, changePercent: null
+      }
+      lines.push(line)
+
+      const summed = own.slice()
+      for (const kid of kids) {
+        const kidAmounts = visit(kid, depth + 1)
+        kidAmounts.forEach((v, i) => { summed[i] = (summed[i] ?? 0) + v })
+      }
+
+      line.amounts = summed
+      const latest = summed.at(-1) ?? 0
+      const prior = summed.length > 1 ? (summed.at(-2) ?? 0) : 0
+      line.change = latest - prior
+      line.changePercent = prior === 0 ? null : ((latest - prior) / Math.abs(prior)) * 100
+      return summed
+    }
+
+    const totals = new Array(years.length).fill(0) as number[]
+    for (const root of (byParent.get(null) ?? []).filter((a) => a.type === type)) {
+      visit(root, 0).forEach((v, i) => { totals[i] = (totals[i] ?? 0) + v })
+    }
+
+    return {
+      title,
+      lines: lines.filter((l) => l.amounts.some((v) => v !== 0)),
+      totals
+    }
+  }
+
+  const income = section('Income', 'revenue')
+  const expenses = section('Expenses', 'expense')
+  const net = income.totals.map((v, i) => v - (expenses.totals[i] ?? 0))
+
+  // month-by-month, lined up by position in the financial year rather than by
+  // calendar month, so an April-start club compares April with April
+  const monthly: MonthPoint[] = []
+  const rows = db.prepare(
+    `SELECT substr(je.entry_date, 1, 7) AS ym, a.type AS type,
+            COALESCE(SUM(jl.credit_cents - jl.debit_cents), 0) AS signed
+       FROM journal_line jl
+       JOIN journal_entry je ON je.id = jl.entry_id
+       JOIN account a ON a.id = jl.account_id
+      WHERE je.deleted_at IS NULL AND a.type IN ('revenue','expense')
+        AND je.entry_date >= ? AND je.entry_date <= ?
+      GROUP BY ym, a.type`
+  ).all(years[0]!.from, years.at(-1)!.to) as Array<{ ym: string; type: AccountType; signed: number }>
+
+  const lookup = new Map(rows.map((r) => [`${r.ym}|${r.type}`, r.signed]))
+
+  for (let offset = 0; offset < 12; offset++) {
+    const income12: number[] = []
+    const expense12: number[] = []
+    for (const w of years) {
+      const d = new Date(`${w.from}T00:00:00Z`)
+      d.setUTCMonth(d.getUTCMonth() + offset)
+      const ym = d.toISOString().slice(0, 7)
+      income12.push(lookup.get(`${ym}|revenue`) ?? 0)
+      expense12.push(-(lookup.get(`${ym}|expense`) ?? 0))
+    }
+    const first = new Date(`${years[0]!.from}T00:00:00Z`)
+    first.setUTCMonth(first.getUTCMonth() + offset)
+    monthly.push({
+      month: offset,
+      label: MONTH_SHORT[first.getUTCMonth()] ?? '',
+      income: income12,
+      expense: expense12,
+      net: income12.map((v, i) => v - (expense12[i] ?? 0))
+    })
+  }
+
+  return { years, income, expenses, net, monthly }
+}

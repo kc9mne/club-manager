@@ -6,7 +6,8 @@ import * as repo from './repo.ts'
 import { createSnapshot, listSnapshots, verifySnapshot } from './backup.ts'
 import { parseCsv, planMemberImport, applyMemberImport } from './import.ts'
 import * as L from './ledger.ts'
-import { buildStatement, nonMemberIncome, fiscalYearStart, fiscalYearEnd } from './reports.ts'
+import { buildStatement, buildComparison, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
+  from './reports.ts'
 import { syncDuesPosting } from './postings.ts'
 import * as auth from './auth.ts'
 import { setAuditActor } from './db/connection.ts'
@@ -350,6 +351,10 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     const to = (req.query.to as string) || new Date().toISOString().slice(0, 10)
     const from = (req.query.from as string) || `${to.slice(0, 7)}-01`
     ok(res, buildStatement(db, from, to, fiscalStart()))
+  })
+  app.get('/api/reports/comparison', (req, res) => {
+    const anchor = (req.query.asOf as string) || new Date().toISOString().slice(0, 10)
+    ok(res, buildComparison(db, anchor, fiscalStart(), int(req.query.years, 3)))
   })
   app.get('/api/reports/trial-balance', (req, res) =>
     ok(res, L.trialBalance(db, req.query.asOf as string | undefined)))

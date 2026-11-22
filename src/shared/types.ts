@@ -84,6 +84,7 @@ export interface MemberRow extends Member {
   dues_cents: number | null
   amount_paid_cents: number | null
   work_hours: number
+  required_hours: number
 }
 
 export interface AuditEntry {

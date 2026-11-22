@@ -9,7 +9,7 @@ import { applyMigrations } from '../src/main/db/migrate.ts'
 import { ALL_MIGRATIONS as MIGRATIONS } from './helpers.ts'
 import { installAuditTriggers } from '../src/main/db/audit.ts'
 import * as L from '../src/main/ledger.ts'
-import { buildStatement, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
+import { buildStatement, buildComparison, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
   from '../src/main/reports.ts'
 
 // account ids seeded by 004_coa
@@ -526,5 +526,76 @@ test('the opening balance shows up as the first line of the register', () => {
     assert.equal(rows.length, 2)
     assert.equal(rows[0]!.entry_date, '2026-01-01')
     assert.deepEqual(rows.map((r) => r.running_cents), [100000, 105000])
+  })
+})
+
+// ---------------------------------------------------------- year on year
+test('the comparison lines years up and works out the change', () => {
+  withDb((db) => {
+    deposit(db, '2025-03-10', 50000)
+    spend(db, '2025-04-10', 20000)
+    deposit(db, '2026-03-10', 75000)
+    spend(db, '2026-04-10', 10000)
+
+    const c = buildComparison(db, '2026-12-31', 1, 3)
+    assert.deepEqual(c.years.map((y) => y.label), ['2025', '2026'],
+      'an empty 2024 is dropped rather than shown as a collapse')
+
+    assert.deepEqual(c.income.totals, [50000, 75000])
+    assert.deepEqual(c.expenses.totals, [20000, 10000])
+    assert.deepEqual(c.net, [30000, 65000])
+
+    const dues = c.income.lines.find((l) => l.code === '4000')!
+    assert.deepEqual(dues.amounts, [50000, 75000])
+    assert.equal(dues.change, 25000)
+    assert.equal(Math.round(dues.changePercent!), 50)
+  })
+})
+
+test('a brand new club still gets one column rather than a blank page', () => {
+  withDb((db) => {
+    deposit(db, '2026-05-01', 1000)
+    const c = buildComparison(db, '2026-12-31', 1, 3)
+    assert.equal(c.years.length, 1)
+    assert.equal(c.years[0]!.label, '2026')
+    assert.deepEqual(c.net, [1000])
+  })
+})
+
+test('a percentage change from nothing is reported as unknown, not infinity', () => {
+  withDb((db) => {
+    deposit(db, '2025-03-10', 10000, DUES_SINGLE)
+    deposit(db, '2026-03-10', 10000, DUES_SINGLE)
+    spend(db, '2026-06-01', 5000, ACCOUNTING)   // no prior-year equivalent
+
+    const c = buildComparison(db, '2026-12-31', 1, 2)
+    const acct = c.expenses.lines.find((l) => l.code === '5010')!
+    assert.equal(acct.change, 5000)
+    assert.equal(acct.changePercent, null, 'dividing by a zero prior year is not a number')
+  })
+})
+
+test('months line up by position in the financial year, not by calendar month', () => {
+  withDb((db) => {
+    // April-start club: the first month of the year is April
+    deposit(db, '2025-04-15', 10000)
+    deposit(db, '2026-04-15', 12000)
+
+    const c = buildComparison(db, '2027-03-31', 4, 2)
+    assert.deepEqual(c.years.map((y) => y.from), ['2025-04-01', '2026-04-01'])
+    assert.equal(c.monthly[0]!.label, 'Apr', 'the year opens in April')
+    assert.deepEqual(c.monthly[0]!.income, [10000, 12000],
+      'April compares against April, a year apart')
+    assert.deepEqual(c.monthly[1]!.income, [0, 0])
+  })
+})
+
+test('expenses read as positive in the monthly series', () => {
+  withDb((db) => {
+    spend(db, '2026-02-10', 25000)
+    const c = buildComparison(db, '2026-12-31', 1, 1)
+    const feb = c.monthly.find((m) => m.label === 'Feb')!
+    assert.equal(feb.expense[0], 25000)
+    assert.equal(feb.net[0], -25000)
   })
 })

@@ -80,6 +80,16 @@ export interface ImportPlan {
   summary: { total: number; willCreate: number; willSkip: number; newHouseholds: number }
 }
 
+export interface WorkHourEntryRow {
+  id: number
+  member_id: number
+  term_year: number
+  worked_on: string
+  hours: number
+  activity: string
+  notes: string | null
+}
+
 export type AccountType = 'asset' | 'liability' | 'net_assets' | 'revenue' | 'expense'
 export type MemberScope = 'member' | 'nonmember' | 'n/a'
 
@@ -174,6 +184,26 @@ export interface Statement {
   }
 }
 
+export interface ComparisonLine {
+  id: number
+  depth: number
+  code: string
+  name: string
+  type: AccountType
+  isParent: boolean
+  amounts: number[]
+  change: number
+  changePercent: number | null
+}
+
+export interface Comparison {
+  years: Array<{ label: string; from: string; to: string }>
+  income: { title: string; lines: ComparisonLine[]; totals: number[] }
+  expenses: { title: string; lines: ComparisonLine[]; totals: number[] }
+  net: number[]
+  monthly: Array<{ month: number; label: string; net: number[]; income: number[]; expense: number[] }>
+}
+
 export interface NonMemberIncome {
   memberCents: number
   nonMemberCents: number
@@ -253,6 +283,8 @@ export const api = {
     call<{ ok: true }>('POST', `/register/lines/${lineId}/cleared`, { cleared_on }),
 
   statement: (from: string, to: string) => call<Statement>('GET', `/reports/statement${qs({ from, to })}`),
+  comparison: (asOf: string, years = 3) =>
+    call<Comparison>('GET', `/reports/comparison${qs({ asOf, years })}`),
   nonMemberIncome: (year: number) => call<NonMemberIncome>('GET', `/reports/nonmember${qs({ year })}`),
   ledgerHealth: () => call<{
     unbalanced: Array<{ id: number; entry_date: string; difference: number }>
