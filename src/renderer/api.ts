@@ -10,6 +10,7 @@ export interface BfmBridge {
   clearLogo(): Promise<{ ok: true }>
   savePdf(opts: { suggestedName: string; title?: string; landscape?: boolean }):
     Promise<{ path: string } | null>
+  chooseWorkbook(): Promise<WorkbookReading | null>
   openPath(path: string): Promise<void>
   revealPath(path: string): Promise<void>
   setOperator(name: string): Promise<void>
@@ -184,6 +185,51 @@ export interface Statement {
   }
 }
 
+export interface ParsedFinancialRow {
+  sheet: string
+  excelRow: number
+  kind: 'income' | 'expense'
+  date: string
+  payee: string | null
+  reference: string | null
+  note: string | null
+  statedCents: number
+  splitCents: number
+  cleared: boolean
+  splits: Array<{ header: string; cents: number }>
+}
+
+export interface WorkbookReading {
+  path: string
+  layouts: Array<{
+    name: string
+    kind: 'income' | 'expense'
+    categories: Array<{ col: number; header: string }>
+  }>
+  rows: ParsedFinancialRow[]
+  skipped: string[]
+}
+
+export interface PlannedFinancialEntry {
+  sheet: string
+  excelRow: number
+  date: string
+  description: string
+  amountCents: number
+  kind: 'income' | 'expense'
+  action: 'post' | 'skip' | 'already'
+  issues: string[]
+}
+
+export interface FinancialPlan {
+  entries: PlannedFinancialEntry[]
+  unmappedHeaders: string[]
+  summary: {
+    total: number; willPost: number; alreadyImported: number; skipped: number
+    incomeCents: number; expenseCents: number; years: number[]
+  }
+}
+
 export interface ComparisonLine {
   id: number
   depth: number
@@ -317,6 +363,15 @@ export const api = {
   updateUser: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/users/${id}`, b),
   setUserPin: (id: number, pin: string) => call<{ ok: true }>('POST', `/users/${id}/pin`, { pin }),
   deleteUser: (id: number) => call<{ ok: true }>('DELETE', `/users/${id}`),
+
+  guessFinancialMapping: (headers: Array<{ header: string; kind: string }>) =>
+    call<Record<string, number>>('POST', '/import/financials/guess', { headers }),
+  planFinancialImport: (rows: ParsedFinancialRow[], mapping: Record<string, number>, bank: number) =>
+    call<FinancialPlan>('POST', '/import/financials/plan',
+      { rows, mapping, bank_account_id: bank }),
+  applyFinancialImport: (rows: ParsedFinancialRow[], mapping: Record<string, number>, bank: number) =>
+    call<{ posted: number; skipped: number; alreadyImported: number }>(
+      'POST', '/import/financials/apply', { rows, mapping, bank_account_id: bank }),
 
   logo: () => call<{ dataUrl: string | null }>('GET', '/branding/logo')
 }

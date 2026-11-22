@@ -9,6 +9,7 @@ import * as L from './ledger.ts'
 import { buildStatement, buildComparison, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
   from './reports.ts'
 import { syncDuesPosting } from './postings.ts'
+import * as fin from './importFinancials.ts'
 import * as auth from './auth.ts'
 import { setAuditActor } from './db/connection.ts'
 import { existsSync, readFileSync } from 'node:fs'
@@ -291,6 +292,20 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     ok(res, applyMemberImport(db, plan))
   })
 
+
+  // --------------------------------------------------- financial import
+  app.post('/api/import/financials/guess', requires('books:write'), (req, res) =>
+    ok(res, fin.guessMapping(req.body?.headers ?? [], L.listAccounts(db))))
+
+  app.post('/api/import/financials/plan', requires('books:write'), (req, res) =>
+    ok(res, fin.planFinancialImport(db, req.body?.rows ?? [], req.body?.mapping ?? {},
+      int(req.body?.bank_account_id))))
+
+  app.post('/api/import/financials/apply', requires('books:write'), (req, res) => {
+    const plan = fin.planFinancialImport(db, req.body?.rows ?? [], req.body?.mapping ?? {},
+      int(req.body?.bank_account_id))
+    ok(res, fin.applyFinancialImport(db, plan))
+  })
 
   // ---------------------------------------------------------------- accounts
   app.get('/api/accounts', (req, res) =>

@@ -9,6 +9,7 @@ import { installAuditTriggers } from './db/audit.ts'
 import { startServer, type ServerHandle } from './server.ts'
 import { createSnapshot } from './backup.ts'
 import * as repo from './repo.ts'
+import { readWorkbook, type RawSheet } from './importFinancials.ts'
 
 let db: DB | null = null
 let api: ServerHandle | null = null
@@ -277,6 +278,54 @@ app.whenReady().then(async () => {
     })
     writeFileSync(chosen.filePath, pdf)
     return { path: chosen.filePath }
+  })
+
+  /**
+   * Reads the club's bookkeeping workbook. Only the Income and Expenses
+   * registers carry transactions; the monthly statement tabs in the same file
+   * are worked out from them, and Club Manager recalculates those itself, so
+   * importing them as well would count everything twice.
+   */
+  ipcMain.handle('bfm:chooseWorkbook', async () => {
+    const chosen = await dialog.showOpenDialog(win!, {
+      title: 'Choose the club bookkeeping spreadsheet',
+      filters: [{ name: 'Excel workbook', extensions: ['xlsx', 'xlsm'] }],
+      properties: ['openFile']
+    })
+    if (chosen.canceled || !chosen.filePaths[0]) return null
+
+    const ExcelJS = (await import('exceljs')).default
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.readFile(chosen.filePaths[0])
+
+    // Formula cells arrive as objects carrying their last calculated result;
+    // rich text and hyperlinks arrive as objects too. Flatten them all.
+    const flatten = (v: unknown): unknown => {
+      if (v === null || v === undefined) return null
+      if (v instanceof Date || typeof v === 'number' || typeof v === 'string') return v
+      const o = v as Record<string, unknown>
+      if ('result' in o) return flatten(o.result)
+      if ('text' in o) return o.text
+      if ('richText' in o) {
+        return (o.richText as Array<{ text: string }>).map((t) => t.text).join('')
+      }
+      return null
+    }
+
+    const sheets: RawSheet[] = []
+    wb.eachSheet((ws) => {
+      const rows: Array<Array<unknown>> = []
+      const last = ws.rowCount
+      for (let r = 1; r <= last; r++) {
+        const values = ws.getRow(r).values as unknown[]
+        // exceljs is 1-based with a leading hole; drop it
+        rows.push((Array.isArray(values) ? values.slice(1) : []).map(flatten))
+      }
+      sheets.push({ name: ws.name, rows })
+    })
+
+    const reading = readWorkbook(sheets)
+    return { path: chosen.filePaths[0], ...reading }
   })
 
   ipcMain.handle('bfm:openPath', (_e, p: string) => shell.openPath(p))

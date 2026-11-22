@@ -1,0 +1,320 @@
+import React, { useMemo, useState } from 'react'
+import { api, type Account, type FinancialPlan, type WorkbookReading } from '../api.ts'
+import { Chip, ErrorBar, Field, Notice, fmtMoney, useAsync } from '../components/ui.tsx'
+
+const STEPS = ['Choose the spreadsheet', 'Match the columns', 'Check and import'] as const
+
+export default function ImportBooks() {
+  const [step, setStep] = useState(0)
+  const [book, setBook] = useState<WorkbookReading | null>(null)
+  const [mapping, setMapping] = useState<Record<string, number>>({})
+  const [bank, setBank] = useState<number | ''>('')
+  const [plan, setPlan] = useState<FinancialPlan | null>(null)
+  const [done, setDone] = useState<{ posted: number; alreadyImported: number } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const accounts = useAsync(() => api.accounts(), [])
+  const banks = useMemo(() => (accounts.data ?? []).filter((a) => a.is_bank === 1), [accounts.data])
+
+  /** Every category column across the registers, with the register it came from. */
+  const headers = useMemo(() => {
+    const out: Array<{ header: string; kind: 'income' | 'expense' }> = []
+    for (const l of book?.layouts ?? []) {
+      for (const c of l.categories) {
+        if (!out.some((h) => h.header === c.header)) out.push({ header: c.header, kind: l.kind })
+      }
+    }
+    return out
+  }, [book])
+
+  const choose = async () => {
+    setError(null)
+    setBusy(true)
+    try {
+      const reading = await window.bfm.chooseWorkbook()
+      if (!reading) return
+      setBook(reading)
+      setDone(null)
+
+      const cats: Array<{ header: string; kind: string }> = []
+      for (const l of reading.layouts) {
+        for (const c of l.categories) {
+          if (!cats.some((x) => x.header === c.header)) cats.push({ header: c.header, kind: l.kind })
+        }
+      }
+      setMapping(await api.guessFinancialMapping(cats))
+      setBank((b) => (b === '' ? (banks[0]?.id ?? '') : b))
+      setStep(1)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const review = async () => {
+    if (!book || bank === '') return
+    setBusy(true)
+    setError(null)
+    try {
+      setPlan(await api.planFinancialImport(book.rows, mapping, bank))
+      setStep(2)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const apply = async () => {
+    if (!book || bank === '') return
+    setBusy(true)
+    setError(null)
+    try {
+      setDone(await api.applyFinancialImport(book.rows, mapping, bank))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const unmatched = headers.filter((h) => mapping[h.header] === undefined)
+  const problems = (plan?.entries ?? []).filter((e) => e.issues.length > 0)
+
+  return (
+    <>
+      <div className="page-head">
+        <div>
+          <h1>Import the books</h1>
+          <p className="lede">
+            Brings a club's existing bookkeeping spreadsheet in. Only the income and expenses
+            registers are read &mdash; the monthly statement tabs are worked out from those, and
+            Club Manager recalculates them, so importing them too would count everything twice.
+          </p>
+        </div>
+      </div>
+
+      <div className="steps">
+        {STEPS.map((s, i) => (
+          <div key={s} className={`step ${i === step ? 'active' : ''} ${i < step ? 'done' : ''}`}>
+            <span className="dot">{i < step ? '✓' : i + 1}</span>{s}
+          </div>
+        ))}
+      </div>
+
+      <ErrorBar error={error ?? accounts.error} />
+
+      {step === 0 && (
+        <div className="card">
+          <h2>Choose the club's spreadsheet</h2>
+          <p className="muted">
+            An Excel workbook (.xlsx). Nothing is changed in the file, and nothing is written
+            here until you have seen exactly what would happen.
+          </p>
+          <button className="btn-primary" disabled={busy} onClick={() => void choose()}>
+            {busy ? 'Reading...' : 'Choose a spreadsheet'}
+          </button>
+        </div>
+      )}
+
+      {step === 1 && book && (
+        <>
+          <div className="card">
+            <h2>What was found</h2>
+            <p className="muted small mono">{book.path}</p>
+            <div className="grid grid-3" style={{ marginBottom: 12 }}>
+              <div className="stat">
+                <span className="k">Registers</span>
+                <span className="n">{book.layouts.length}</span>
+                <span className="sub">{book.layouts.map((l) => l.name).join(', ') || 'none'}</span>
+              </div>
+              <div className="stat">
+                <span className="k">Transactions</span>
+                <span className="n">{book.rows.length}</span>
+              </div>
+              <div className="stat">
+                <span className="k">Tabs left alone</span>
+                <span className="n">{book.skipped.length}</span>
+                <span className="sub">statements and workings</span>
+              </div>
+            </div>
+
+            {book.layouts.length === 0 && (
+              <Notice kind="bad" title="No registers recognised">
+                Club Manager looks for a tab with a date column, an amount column and a column
+                per category. If this club's layout is different, send the file over and the
+                importer can be taught it.
+              </Notice>
+            )}
+          </div>
+
+          <div className="card">
+            <h2>Which account did the money move through?</h2>
+            <Field label="Bank account"
+                   hint="Every imported row posts against this account, the way the spreadsheet assumes.">
+              <select value={bank} onChange={(e) => setBank(Number(e.target.value))}
+                      style={{ maxWidth: 320 }}>
+                {banks.map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
+              </select>
+            </Field>
+          </div>
+
+          <div className="card">
+            <h2>Match each column to an account</h2>
+            <p className="muted small">
+              Guessed from the column names. Anything left unmatched holds back only its own
+              rows, not the whole import.
+            </p>
+            {unmatched.length > 0 && (
+              <Notice kind="warn" title={`${unmatched.length} still to match`}>
+                {unmatched.map((h) => h.header).join(', ')}
+              </Notice>
+            )}
+
+            <div className="grid grid-2">
+              {headers.map((h) => (
+                <Field key={h.header} label={h.header}
+                       hint={h.kind === 'income' ? 'from the income register' : 'from the expenses register'}>
+                  <AccountPick accounts={accounts.data ?? []} kind={h.kind}
+                               value={mapping[h.header]}
+                               onChange={(id) => setMapping((m) => {
+                                 const next = { ...m }
+                                 if (id === '') delete next[h.header]; else next[h.header] = id
+                                 return next
+                               })} />
+                </Field>
+              ))}
+            </div>
+
+            <div className="row" style={{ marginTop: 14 }}>
+              <button onClick={() => { setStep(0); setBook(null) }}>Choose another file</button>
+              <div className="spacer" />
+              <button className="btn-primary" disabled={busy || bank === '' || book.rows.length === 0}
+                      onClick={() => void review()}>
+                {busy ? 'Working...' : 'See what would happen'}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {step === 2 && plan && !done && (
+        <div className="card">
+          <h2>What will happen</h2>
+          <div className="grid grid-3" style={{ marginBottom: 14 }}>
+            <div className="stat">
+              <span className="k">Will be brought in</span>
+              <span className="n">{plan.summary.willPost}</span>
+              <span className="sub">
+                {plan.summary.years.length > 0 ? plan.summary.years.join(', ') : 'no years'}
+              </span>
+            </div>
+            <div className="stat">
+              <span className="k">Income</span>
+              <span className="n">{fmtMoney(plan.summary.incomeCents)}</span>
+            </div>
+            <div className="stat">
+              <span className="k">Expenses</span>
+              <span className="n">{fmtMoney(plan.summary.expenseCents)}</span>
+            </div>
+          </div>
+
+          {plan.summary.alreadyImported > 0 && (
+            <Notice kind="info" title={`${plan.summary.alreadyImported} already brought in before`}>
+              Those rows are left exactly as they are. Importing the same spreadsheet again after
+              adding to it brings in only the new rows, so this is safe to repeat.
+            </Notice>
+          )}
+
+          {plan.summary.skipped > 0 && (
+            <Notice kind="warn" title={`${plan.summary.skipped} rows will be left out`}>
+              Fix them in the spreadsheet, or match the missing columns, and import again.
+            </Notice>
+          )}
+
+          {problems.length > 0 && (
+            <>
+              <h3>Rows worth a look</h3>
+              <div className="table-wrap" style={{ maxHeight: '34vh' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th style={{ width: 150 }}>Where</th>
+                      <th style={{ width: 90 }}>Action</th>
+                      <th>What was found</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {problems.map((e) => (
+                      <tr key={`${e.sheet}-${e.excelRow}`}>
+                        <td className="mono small">{e.sheet} row {e.excelRow}</td>
+                        <td>
+                          {e.action === 'post' ? <Chip kind="warn">import</Chip>
+                            : e.action === 'already' ? <Chip kind="mute">already in</Chip>
+                            : <Chip kind="bad">skip</Chip>}
+                        </td>
+                        <td className="small">{e.issues.join(' ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          <div className="row" style={{ marginTop: 16 }}>
+            <button onClick={() => setStep(1)}>Back to the columns</button>
+            <div className="spacer" />
+            <button className="btn-accent" disabled={busy || plan.summary.willPost === 0}
+                    onClick={() => void apply()}>
+              {busy ? 'Importing...' : `Import ${plan.summary.willPost} transactions`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {done && (
+        <div className="card">
+          <Notice kind="ok" title="Import finished">
+            {done.posted} transaction{done.posted === 1 ? '' : 's'} brought in.
+            {done.alreadyImported > 0 && ` ${done.alreadyImported} were already here and were left alone.`}
+          </Notice>
+          <p className="muted small">
+            The monthly statement and the year-on-year page now cover these years. Every row is in
+            the activity log, so the whole import can be traced or undone.
+          </p>
+          <div className="row">
+            <button onClick={() => { setStep(0); setBook(null); setPlan(null); setDone(null) }}>
+              Import another spreadsheet
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+function AccountPick({ accounts, kind, value, onChange }: {
+  accounts: Account[]
+  kind: 'income' | 'expense'
+  value: number | undefined
+  onChange: (id: number | '') => void
+}) {
+  const wanted = kind === 'income' ? 'revenue' : 'expense'
+  const preferred = accounts.filter((a) => a.type === wanted)
+  const others = accounts.filter((a) => a.type !== wanted && a.is_bank === 0)
+  return (
+    <select value={value ?? ''}
+            onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}>
+      <option value="">-- not matched --</option>
+      <optgroup label={kind === 'income' ? 'Income accounts' : 'Expense accounts'}>
+        {preferred.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+      </optgroup>
+      <optgroup label="Other accounts">
+        {others.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+      </optgroup>
+    </select>
+  )
+}

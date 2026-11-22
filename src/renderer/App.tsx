@@ -13,13 +13,14 @@ import Money from './pages/Money.tsx'
 import Statement from './pages/Statement.tsx'
 import Comparison from './pages/Comparison.tsx'
 import Hours from './pages/Hours.tsx'
+import ImportBooks from './pages/ImportBooks.tsx'
 import Accounts from './pages/Accounts.tsx'
 import SetupWizard from './pages/SetupWizard.tsx'
 import SignIn from './pages/SignIn.tsx'
 
 export type Page =
   | 'dashboard' | 'members' | 'dues' | 'money' | 'statement'
-  | 'comparison' | 'hours' | 'import' | 'accounts' | 'backup' | 'settings' | 'activity'
+  | 'comparison' | 'hours' | 'import' | 'importbooks' | 'accounts' | 'backup' | 'settings' | 'activity'
 
 const NAV: Array<{ id: Page; label: string }> = [
   { id: 'dashboard', label: 'Dashboard' },
@@ -33,6 +34,7 @@ const NAV: Array<{ id: Page; label: string }> = [
 
 const NAV_TOOLS: Array<{ id: Page; label: string }> = [
   { id: 'import', label: 'Import members' },
+  { id: 'importbooks', label: 'Import the books' },
   { id: 'accounts', label: 'Accounts' },
   { id: 'backup', label: 'Backups' },
   { id: 'activity', label: 'Activity log' },
@@ -44,6 +46,7 @@ function visibleTo(who: SignedIn, page: Page): boolean {
   const has = (c: string): boolean => who.capabilities.includes(c)
   switch (page) {
     case 'money':
+    case 'importbooks':
     case 'accounts':
     case 'backup':
     case 'settings':
@@ -178,6 +181,7 @@ export default function App() {
         {page === 'statement' && <Statement />}
         {page === 'comparison' && <Comparison />}
         {page === 'hours' && <Hours termYear={termYear} />}
+        {page === 'importbooks' && <ImportBooks />}
         {page === 'accounts' && <Accounts />}
         {page === 'import' && <ImportWizard onDone={() => setPage('members')} />}
         {page === 'backup' && <Backup settings={settings.data} onSettingsChanged={() => settings.reload()} />}

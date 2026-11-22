@@ -13,6 +13,7 @@ const bridge = {
   clearLogo: (): Promise<{ ok: true }> => ipcRenderer.invoke('bfm:clearLogo'),
   savePdf: (opts: { suggestedName: string; title?: string; landscape?: boolean }):
     Promise<{ path: string } | null> => ipcRenderer.invoke('bfm:savePdf', opts),
+  chooseWorkbook: (): Promise<unknown | null> => ipcRenderer.invoke('bfm:chooseWorkbook'),
   openPath: (path: string): Promise<void> => ipcRenderer.invoke('bfm:openPath', path),
   revealPath: (path: string): Promise<void> => ipcRenderer.invoke('bfm:revealPath', path),
   setOperator: (name: string): Promise<void> => ipcRenderer.invoke('bfm:setOperator', name)
