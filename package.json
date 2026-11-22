@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node --test test/*.test.ts",
     "dist": "electron-vite build && electron-builder --win",
-    "seed:demo": "node scripts/seed-demo.mjs"
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "pack:demo": "electron-vite build && electron-builder --win --dir && node scripts/pack-demo.mjs"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

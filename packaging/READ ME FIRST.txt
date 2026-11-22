@@ -1,0 +1,119 @@
+Club Manager - for review
+
+
+HOW TO START IT
+---------------
+Double-click  Club Manager.exe
+
+Nothing needs installing. Nothing is added to Windows. Delete this folder and
+the app is completely gone.
+
+
+WINDOWS WILL WARN YOU THE FIRST TIME
+------------------------------------
+A blue box saying "Windows protected your PC" is expected - it appears for any
+program that has not been through Microsoft's paid code-signing process.
+
+  Click "More info"  ->  then "Run anyway"
+
+Your antivirus may also ask. Allowing it is safe only because you know where
+this folder came from. Treat that warning seriously for anything else.
+
+The first start is slow - it is a large program unpacking.
+
+
+SIGNING IN
+----------
+It opens asking who is using it. Three people are set up in the demonstration:
+
+  Jane Novak     Treasurer    PIN 1234    - can do everything
+  Dave Platt     Officer      PIN 2345    - members, hours, taking payments
+  Event Helper   Volunteer    PIN 3456    - hours and taking payments only
+
+Sign in as each of them to see how the app changes. A volunteer does not get
+the books, the accounts, the statements, the backups or setup at all - those
+screens are not simply hidden, the app refuses them.
+
+Please note: a PIN records WHO did something and keeps a helper out of the
+books. It is not encryption. Anyone holding this laptop can read the records,
+so the machine itself is still what protects them.
+
+
+WHAT IS IN THE DEMONSTRATION
+----------------------------
+A made-up club - "Riverbend Sportsmen's Club" - with 14 invented members and a
+year of invented transactions. None of it is real. Please break it.
+
+  Dashboard          who has paid, what is outstanding
+  Members            the roster; click a row to edit someone or log work hours
+  Dues & Renewals    record a payment - it posts into the books automatically
+  Money              the bank register: money in, money out, splits, transfers
+  Monthly statement  Balance Sheet and Profit & Loss, with year-to-date
+  Accounts           the chart of accounts - rename anything to suit the club
+  Import members     brings a spreadsheet in, showing what it will do first
+  Activity log       every change, who made it, and what it was before
+  Backups            verified copies; "Test the newest backup" re-opens one
+  Setup              club name, logo, people, dues, financial year, balances
+
+
+TRYING IT WITH YOUR OWN CLUB
+----------------------------
+One copy of Club Manager holds one club. There is no "add another club" inside
+it - that is deliberate, so two clubs' books can never end up mixed together.
+
+A blank set of records is included so you can try your own club properly:
+
+  1. Close Club Manager.
+  2. Rename the folder  club-data        to  club-data-DEMO
+  3. Rename the folder  club-data-EMPTY  to  club-data
+  4. Start Club Manager again.
+
+It will ask you to create the first sign-in - that person is the treasurer -
+and then walk you through the club name, logo, membership types and dues, the
+financial year, and what was in each bank account on the day you start.
+
+Swap the two folder names back whenever you want the demonstration again.
+
+For a second club, take another copy of this whole folder. Each copy keeps its
+own records, its own logo and its own backups. The title bar shows which club
+is open, so two copies side by side are easy to tell apart.
+
+
+THINGS WORTH CHECKING
+---------------------
+  - Setup -> Financial year. One club runs January to December, another April
+    to March. Everything follows whichever you pick.
+
+  - Setup -> Starting balances. What was actually in each account on day one.
+    The books balance from there without you having to do anything.
+
+  - Setup -> Club logo. Any image; it is copied in and travels with the
+    records.
+
+  - The chart of accounts was built from a real club's monthly statement,
+    including the member / non-member fee split. Every name and number in it
+    can be changed.
+
+  - Money -> Record a transaction. Enter it the way you would in a cheque
+    register. It will not let you save something that does not balance, and it
+    says why rather than saving it wrong.
+
+  - Monthly statement. This is the one worth comparing against what you
+    produce today. If the shape is wrong, that is the thing to say.
+
+
+WHERE THE RECORDS ARE KEPT
+--------------------------
+The  club-data  folder, right next to the program, so the app and its records
+travel together. Nothing is written anywhere else on the computer.
+Help -> "Where the club records are kept" opens it.
+
+
+WHAT IS NOT BUILT YET
+---------------------
+Shoots and events, fundraisers and the year-end raffle register, ticking the
+register off against a bank statement, and the year-end reporting pack.
+
+Club Manager will never file a club's taxes - that has to go through an
+IRS-authorised filing service. It will work out the figures and hand over a
+filled-in worksheet for a person to file.

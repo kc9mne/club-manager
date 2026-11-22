@@ -119,6 +119,9 @@ export default function App() {
   }
 
   const termYear = Number(settings.data['current_term_year'] ?? new Date().getFullYear())
+  const clubName = settings.data['club_name'] || ''
+  // Two clubs means two copies of this app; the title bar should say which.
+  document.title = clubName ? `${clubName} - Club Manager` : 'Club Manager'
 
   return (
     <div className="app">

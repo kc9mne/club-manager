@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -83,6 +83,61 @@ async function snapshotIfConfigured(reason: string): Promise<void> {
   } else {
     console.error(`[backup] ${reason} failed: ${res.error}`)
   }
+}
+
+/**
+ * Electron's stock menu offers Toggle DevTools and a pile of entries that mean
+ * nothing to a club treasurer. This keeps the editing accelerators people
+ * expect, keeps Reload for when someone needs talking through a problem on the
+ * phone, and drops the rest.
+ */
+function buildMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {
+      label: 'File',
+      submenu: [{ role: 'quit', label: 'Exit Club Manager' }]
+    },
+    {
+      label: 'Edit',
+      submenu: [
+        { role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }
+      ]
+    },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload', label: 'Refresh the screen' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: 'Normal text size' },
+        { role: 'zoomIn', label: 'Bigger text' },
+        { role: 'zoomOut', label: 'Smaller text' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: 'Help',
+      submenu: [
+        {
+          label: 'Where the club records are kept',
+          click: () => { void shell.openPath(app.getPath('userData')) }
+        },
+        {
+          label: `About Club Manager`,
+          click: () => {
+            void dialog.showMessageBox({
+              type: 'info',
+              title: 'About Club Manager',
+              message: `Club Manager ${app.getVersion()}`,
+              detail: 'Membership, dues and bookkeeping for a small club.'
+                + '\n\nRecords are kept in:\n' + app.getPath('userData')
+            })
+          }
+        }
+      ]
+    }
+  ]))
 }
 
 function createWindow(): void {
@@ -191,6 +246,7 @@ app.whenReady().then(async () => {
     if (db) setAuditActor(db, name)
   })
 
+  buildMenu()
   createWindow()
 
   // A clubhouse laptop stays open for hours; a snapshot every six is cheap.
