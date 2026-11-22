@@ -178,3 +178,64 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
 .nowrap { white-space: nowrap; }
+
+/* ------------------------------------------------------------------ print */
+/* What lands in a PDF is the report on its own: no sidebar, no buttons, no
+   scroll containers. printToPDF renders under these same rules, so the file
+   and the paper match. */
+.print-only { display: none; }
+
+@media print {
+  :root { --paper: #fff; }
+
+  /* The window's own background colour is painted into the PDF when
+     printBackground is on, so html has to be overridden too -- setting body
+     alone leaves a tinted page that wastes ink on a real printer. */
+  html, body { background: #fff !important; }
+
+  /* the masthead carries the title on paper, so the on-screen heading is
+     redundant and just pushes the report down the page */
+  .page-head h1 { display: none; }
+  .app { display: block; }
+  .main { max-height: none; overflow: visible; padding: 0; }
+
+  .sidebar,
+  .no-print,
+  .page-head button,
+  .card-tight,
+  button { display: none !important; }
+
+  .print-only { display: block; }
+
+  .card {
+    border: 0; box-shadow: none; padding: 0; margin: 0 0 18px;
+    break-inside: auto;
+  }
+  .card h2 { font-size: 14pt; margin-bottom: 2px; }
+
+  .page-head { display: block; margin-bottom: 10px; }
+  .page-head .lede { display: none; }
+
+  /* scrolling panes become full-length on paper */
+  .table-wrap { max-height: none !important; overflow: visible !important; }
+
+  table { font-size: 9.5pt; width: 100%; }
+  /* a sticky header is meaningless on paper and leaves a grey band */
+  th { position: static; background: transparent; }
+  /* repeat column headings when a table runs over a page */
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr { break-inside: avoid; }
+  td, th { padding: 4px 6px; }
+  tbody tr:hover { background: transparent; }
+
+  .notice, .chip { border: 1px solid #ccc; color: #000 !important; background: transparent !important; }
+  .grid-3, .grid-2 { display: grid; }
+  a { text-decoration: none; color: inherit; }
+}
+
+/* The masthead that only appears on paper and in the PDF. */
+.print-head { margin-bottom: 14px; border-bottom: 2px solid var(--ink); padding-bottom: 8px; }
+.print-head .club { font-size: 15pt; font-weight: 700; }
+.print-head .what { font-size: 12pt; }
+.print-head .when { font-size: 9pt; color: #444; margin-top: 2px; }

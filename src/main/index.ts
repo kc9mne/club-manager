@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { openDatabase, setAuditActor, type DB } from './db/connection.ts'
 import { applyMigrations } from './db/migrate.ts'
@@ -149,7 +149,10 @@ function createWindow(): void {
     show: false,
     title: 'Club Manager',
     icon: join(__dirname, '../../assets/brand/app.ico'),
-    backgroundColor: '#f7f6f3',
+    // White, not the app's paper colour: printToPDF composites the window
+    // background into the file, and a tinted page wastes ink on a real
+    // printer. The cream the app actually shows comes from CSS on body.
+    backgroundColor: '#ffffff',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -241,6 +244,42 @@ app.whenReady().then(async () => {
     return { ok: true }
   })
 
+  /**
+   * A real PDF rather than the browser's print dialog. printToPDF renders the
+   * page under print media, so the print stylesheet strips the sidebar and
+   * buttons and what lands in the file is the report on its own.
+   */
+  ipcMain.handle('bfm:savePdf', async (_e, opts: {
+    suggestedName: string; title?: string; landscape?: boolean
+  }) => {
+    if (!win) return null
+    const chosen = await dialog.showSaveDialog(win, {
+      title: 'Save the report as a PDF',
+      defaultPath: opts.suggestedName,
+      filters: [{ name: 'PDF document', extensions: ['pdf'] }]
+    })
+    if (chosen.canceled || !chosen.filePath) return null
+
+    const footer = `<div style="width:100%;font-size:8px;color:#666;padding:0 0.5in;
+      display:flex;justify-content:space-between;">
+      <span>${(opts.title ?? '').replace(/[<>&]/g, '')}</span>
+      <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+    </div>`
+
+    const pdf = await win.webContents.printToPDF({
+      printBackground: true,
+      landscape: opts.landscape === true,
+      pageSize: 'Letter',
+      margins: { top: 0.5, bottom: 0.6, left: 0.5, right: 0.5 },
+      displayHeaderFooter: true,
+      headerTemplate: '<span></span>',
+      footerTemplate: footer
+    })
+    writeFileSync(chosen.filePath, pdf)
+    return { path: chosen.filePath }
+  })
+
+  ipcMain.handle('bfm:openPath', (_e, p: string) => shell.openPath(p))
   ipcMain.handle('bfm:revealPath', (_e, p: string) => shell.showItemInFolder(p))
   ipcMain.handle('bfm:setOperator', (_e, name: string) => {
     if (db) setAuditActor(db, name)

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { api, type StatementLine, type StatementSection } from '../api.ts'
-import { Chip, ErrorBar, Notice, fmtMoney, useAsync } from '../components/ui.tsx'
+import { Chip, ErrorBar, Notice, fmtDateTime, fmtMoney, useAsync } from '../components/ui.tsx'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December']
@@ -52,6 +52,27 @@ export default function Statement() {
   const from = `${year}-${String(month + 1).padStart(2, '0')}-01`
   const to = lastDay(year, month)
 
+  const settings = useAsync(() => api.getSettings(), [])
+  const clubName = settings.data?.['club_name'] || 'Club'
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+
+  const savePdf = async () => {
+    setSaving(true)
+    setSaved(null)
+    try {
+      const safe = `${clubName} statement ${year}-${String(month + 1).padStart(2, '0')}`
+        .replace(/[\/:*?"<>|]/g, '-')
+      const r = await window.bfm.savePdf({
+        suggestedName: `${safe}.pdf`,
+        title: `${clubName} - ${monthName(month)} ${year}`
+      })
+      if (r) setSaved(r.path)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const stmt = useAsync(() => api.statement(from, to), [from, to])
   const nmi = useAsync(() => api.nonMemberIncome(year), [year])
   const health = useAsync(() => api.ledgerHealth(), [from, to])
@@ -68,8 +89,29 @@ export default function Statement() {
             and the year so far.
           </p>
         </div>
-        <button onClick={() => window.print()}>Print</button>
+        <div className="row">
+          <button className="btn-primary" disabled={saving} onClick={() => void savePdf()}>
+            {saving ? 'Making the PDF...' : 'Save as PDF'}
+          </button>
+          <button onClick={() => window.print()}>Print</button>
+        </div>
       </div>
+
+      {/* only rendered on paper and in the PDF */}
+      <div className="print-only print-head">
+        <div className="club">{clubName}</div>
+        <div className="what">Monthly statement &mdash; {monthName(month)} {year}</div>
+        <div className="when">
+          Covering {from} to {to}. Prepared {fmtDateTime(new Date().toISOString())}.
+        </div>
+      </div>
+
+      {saved && (
+        <Notice kind="ok" title="PDF saved">
+          <span className="mono small">{saved}</span>{' '}
+          <button className="btn-link" onClick={() => void window.bfm.openPath(saved)}>Open it</button>
+        </Notice>
+      )}
 
       <ErrorBar error={stmt.error} />
 

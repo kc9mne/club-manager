@@ -8,6 +8,9 @@ export interface BfmBridge {
   chooseCsv(): Promise<{ path: string; text: string } | null>
   chooseLogo(): Promise<{ file?: string; error?: string } | null>
   clearLogo(): Promise<{ ok: true }>
+  savePdf(opts: { suggestedName: string; title?: string; landscape?: boolean }):
+    Promise<{ path: string } | null>
+  openPath(path: string): Promise<void>
   revealPath(path: string): Promise<void>
   setOperator(name: string): Promise<void>
 }
