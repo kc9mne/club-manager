@@ -1,0 +1,272 @@
+import type { DB } from './db/connection.ts'
+import { type Account, type AccountType, accountTotals, listAccounts, signedBalance } from './ledger.ts'
+
+/**
+ * The club's monthly statement: a Balance Sheet and a Statement of Activities
+ * (Profit & Loss) with opening balance, the month's movement, and the closing
+ * balance -- the same three-column shape treasurers already keep by hand, and
+ * with the account subtotals they report against.
+ */
+
+export interface StatementLine {
+  id: number
+  parent_id: number | null
+  depth: number
+  code: string
+  name: string
+  type: AccountType
+  isParent: boolean
+  opening: number
+  periodDebit: number
+  periodCredit: number
+  period: number
+  closing: number
+  ytd: number
+}
+
+export interface StatementSection {
+  title: string
+  lines: StatementLine[]
+  total: { opening: number; period: number; closing: number; ytd: number }
+}
+
+export interface Statement {
+  from: string
+  to: string
+  yearStart: string
+  balanceSheet: {
+    assets: StatementSection
+    liabilities: StatementSection
+    equity: StatementSection
+    netIncome: { period: number; ytd: number }
+    /** Net income from every year before this one, which belongs in equity. */
+    retainedEarnings: number
+    totalAssets: number
+    totalLiabilitiesAndEquity: number
+    balances: boolean
+  }
+  activities: {
+    income: StatementSection
+    expenses: StatementSection
+    net: { opening: number; period: number; closing: number; ytd: number }
+  }
+}
+
+const dayBefore = (iso: string): string => {
+  const d = new Date(`${iso}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() - 1)
+  return d.toISOString().slice(0, 10)
+}
+
+/** Builds the account forest in report order. */
+function forest(accounts: Account[]): Map<number | null, Account[]> {
+  const byParent = new Map<number | null, Account[]>()
+  for (const a of accounts) {
+    const key = a.parent_id ?? null
+    const list = byParent.get(key) ?? []
+    list.push(a)
+    byParent.set(key, list)
+  }
+  for (const list of byParent.values()) {
+    list.sort((x, y) => x.sort_order - y.sort_order || x.code.localeCompare(y.code))
+  }
+  return byParent
+}
+
+interface Totals { debit: number; credit: number }
+const zero = (): Totals => ({ debit: 0, credit: 0 })
+
+/**
+ * Walks a section of the tree, emitting a line per account. A parent's figures
+ * include everything beneath it, which is what makes the subtotals tie out.
+ */
+function buildSection(
+  title: string,
+  roots: Account[],
+  byParent: Map<number | null, Account[]>,
+  opening: Map<number, Totals>,
+  period: Map<number, Totals>,
+  ytd: Map<number, Totals>
+): StatementSection {
+  const lines: StatementLine[] = []
+
+  const visit = (a: Account, depth: number): { o: number; p: number; y: number; pd: number; pc: number } => {
+    const kids = byParent.get(a.id) ?? []
+    const own = {
+      o: opening.get(a.id) ?? zero(),
+      p: period.get(a.id) ?? zero(),
+      y: ytd.get(a.id) ?? zero()
+    }
+
+    let o = signedBalance(a.type, own.o.debit, own.o.credit)
+    let p = signedBalance(a.type, own.p.debit, own.p.credit)
+    let y = signedBalance(a.type, own.y.debit, own.y.credit)
+    let pd = own.p.debit
+    let pc = own.p.credit
+
+    const line: StatementLine = {
+      id: a.id,
+      parent_id: a.parent_id,
+      depth,
+      code: a.code,
+      name: a.name,
+      type: a.type,
+      isParent: kids.length > 0,
+      opening: 0, periodDebit: 0, periodCredit: 0, period: 0, closing: 0, ytd: 0
+    }
+    lines.push(line)
+
+    for (const kid of kids) {
+      const r = visit(kid, depth + 1)
+      o += r.o; p += r.p; y += r.y; pd += r.pd; pc += r.pc
+    }
+
+    line.opening = o
+    line.period = p
+    line.periodDebit = pd
+    line.periodCredit = pc
+    line.closing = o + p
+    line.ytd = y
+    return { o, p, y, pd, pc }
+  }
+
+  const total = { opening: 0, period: 0, closing: 0, ytd: 0 }
+  for (const root of roots) {
+    const r = visit(root, 0)
+    total.opening += r.o
+    total.period += r.p
+    total.ytd += r.y
+  }
+  total.closing = total.opening + total.period
+
+  // Accounts that never moved and hold no balance are noise on a statement.
+  const keep = lines.filter((l) => l.opening !== 0 || l.period !== 0 || l.closing !== 0 || l.ytd !== 0)
+  return { title, lines: keep.length > 0 ? keep : [], total }
+}
+
+export function buildStatement(db: DB, from: string, to: string): Statement {
+  const yearStart = `${to.slice(0, 4)}-01-01`
+
+  const accounts = listAccounts(db, { includeInactive: true })
+  const byParent = forest(accounts)
+  const period = accountTotals(db, { from, to })
+  const ytd = accountTotals(db, { from: yearStart, to })
+
+  // Balance sheet accounts carry forward for ever, so their opening balance is
+  // everything up to the day before the period.
+  const openingCumulative = accountTotals(db, { to: dayBefore(from) })
+  // Income and expense start again each year. Using the cumulative figure here
+  // would roll prior years into this year's Profit & Loss.
+  const openingThisYear = accountTotals(db, { from: yearStart, to: dayBefore(from) })
+
+  const rootsOf = (type: AccountType): Account[] =>
+    (byParent.get(null) ?? []).filter((a) => a.type === type)
+
+  const assets = buildSection('Assets', rootsOf('asset'), byParent, openingCumulative, period, ytd)
+  const liabilities = buildSection('Liabilities', rootsOf('liability'), byParent, openingCumulative, period, ytd)
+  const equity = buildSection('Equity', rootsOf('net_assets'), byParent, openingCumulative, period, ytd)
+  const income = buildSection('Income', rootsOf('revenue'), byParent, openingThisYear, period, ytd)
+  const expenses = buildSection('Expenses', rootsOf('expense'), byParent, openingThisYear, period, ytd)
+
+  // Prior years' surplus has to land in equity. Without a formal year-end
+  // closing entry it is not in any equity account, so it is computed here --
+  // otherwise the balance sheet stops balancing the moment a club has more
+  // than one year of history.
+  const priorPL = accountTotals(db, { to: dayBefore(yearStart) })
+  let retainedEarnings = 0
+  for (const a of accounts) {
+    if (a.type !== 'revenue' && a.type !== 'expense') continue
+    const t = priorPL.get(a.id)
+    if (!t) continue
+    const amount = signedBalance(a.type, t.debit, t.credit)
+    retainedEarnings += a.type === 'revenue' ? amount : -amount
+  }
+
+  const net = {
+    opening: income.total.opening - expenses.total.opening,
+    period: income.total.period - expenses.total.period,
+    closing: income.total.closing - expenses.total.closing,
+    ytd: income.total.ytd - expenses.total.ytd
+  }
+
+  // Equity on the balance sheet has to carry the year's result, or assets will
+  // not equal liabilities plus equity.
+  const totalAssets = assets.total.closing
+  const totalLiabilitiesAndEquity =
+    liabilities.total.closing + equity.total.closing + retainedEarnings + net.closing
+
+  return {
+    from,
+    to,
+    yearStart,
+    balanceSheet: {
+      assets,
+      liabilities,
+      equity,
+      netIncome: { period: net.period, ytd: net.ytd },
+      retainedEarnings,
+      totalAssets,
+      totalLiabilitiesAndEquity,
+      balances: totalAssets === totalLiabilitiesAndEquity
+    },
+    activities: { income, expenses, net }
+  }
+}
+
+// --------------------------------------------------------------- 35/15 test
+export interface NonMemberIncome {
+  from: string
+  to: string
+  memberCents: number
+  nonMemberCents: number
+  untaggedCents: number
+  totalCents: number
+  nonMemberPercent: number
+  overThreshold: boolean
+  byAccount: Array<{ code: string; name: string; member: number; nonMember: number; untagged: number }>
+}
+
+/**
+ * How much income came from non-members. A 501(c)(7) risks its exemption past
+ * roughly 35% of gross receipts from outside sources, so this is a number the
+ * club wants to watch during the year rather than discover after it.
+ *
+ * Untagged income is reported separately instead of being assumed to be member
+ * income -- quietly rounding in the club's favour would defeat the point.
+ */
+export function nonMemberIncome(db: DB, from: string, to: string): NonMemberIncome {
+  const rows = db.prepare(
+    `SELECT a.code, a.name,
+            COALESCE(SUM(CASE WHEN jl.member_scope = 'member'
+                              THEN jl.credit_cents - jl.debit_cents END), 0) AS member,
+            COALESCE(SUM(CASE WHEN jl.member_scope = 'nonmember'
+                              THEN jl.credit_cents - jl.debit_cents END), 0) AS nonMember,
+            COALESCE(SUM(CASE WHEN jl.member_scope = 'n/a'
+                              THEN jl.credit_cents - jl.debit_cents END), 0) AS untagged
+       FROM journal_line jl
+       JOIN journal_entry je ON je.id = jl.entry_id
+       JOIN account a ON a.id = jl.account_id
+      WHERE je.deleted_at IS NULL AND a.type = 'revenue'
+        AND je.entry_date >= ? AND je.entry_date <= ?
+      GROUP BY a.id
+     HAVING member <> 0 OR nonMember <> 0 OR untagged <> 0
+      ORDER BY a.sort_order, a.code`
+  ).all(from, to) as Array<{ code: string; name: string; member: number; nonMember: number; untagged: number }>
+
+  const memberCents = rows.reduce((a, r) => a + r.member, 0)
+  const nonMemberCents = rows.reduce((a, r) => a + r.nonMember, 0)
+  const untaggedCents = rows.reduce((a, r) => a + r.untagged, 0)
+  const totalCents = memberCents + nonMemberCents + untaggedCents
+
+  return {
+    from,
+    to,
+    memberCents,
+    nonMemberCents,
+    untaggedCents,
+    totalCents,
+    nonMemberPercent: totalCents === 0 ? 0 : (nonMemberCents / totalCents) * 100,
+    overThreshold: totalCents > 0 && nonMemberCents / totalCents > 0.35,
+    byAccount: rows
+  }
+}

@@ -1,0 +1,284 @@
+import express, { type Express, type Request, type Response, type NextFunction } from 'express'
+import type { Server } from 'node:http'
+import type { DB } from './db/connection.ts'
+import { integrityProblem } from './db/connection.ts'
+import * as repo from './repo.ts'
+import { createSnapshot, listSnapshots, verifySnapshot } from './backup.ts'
+import { parseCsv, planMemberImport, applyMemberImport } from './import.ts'
+import * as L from './ledger.ts'
+import { buildStatement, nonMemberIncome } from './reports.ts'
+import { syncDuesPosting } from './postings.ts'
+import { existsSync, readFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
+
+export interface ServerHandle {
+  server: Server
+  port: number
+  token: string
+}
+
+const int = (v: unknown, fallback = 0): number => {
+  const n = typeof v === 'string' ? parseInt(v, 10) : Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
+
+/**
+ * The UI never touches SQLite directly -- it talks to this. Phase 1 binds to
+ * loopback only; Phase 2 opens it to the LAN for event check-in, which is why
+ * the boundary exists now rather than being retrofitted later.
+ */
+export interface AppOptions {
+  /** Where an uploaded club logo is stored; served back as a data URL. */
+  brandingDir?: string
+}
+
+export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express {
+  const app = express()
+  app.use(express.json({ limit: '25mb' }))
+  app.use(express.text({ type: 'text/csv', limit: '25mb' }))
+
+  // Loopback-only is not by itself authentication: any process or stray browser
+  // tab on this machine could reach it. The token keeps it to our own window.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.get('x-bfm-token') !== token) {
+      res.status(401).json({ error: 'Unauthorized' })
+      return
+    }
+    next()
+  })
+
+  const ok = (res: Response, body: unknown): void => { res.json(body) }
+
+  // ------------------------------------------------------------------ health
+  app.get('/api/health', (_req, res) => {
+    ok(res, {
+      status: 'ok',
+      schemaVersion: (db.prepare('SELECT COALESCE(MAX(version),0) v FROM schema_migration')
+        .get() as { v: number }).v,
+      integrity: integrityProblem(db) ?? 'ok'
+    })
+  })
+
+  // ---------------------------------------------------------------- settings
+  app.get('/api/settings', (_req, res) => ok(res, repo.getSettings(db)))
+  app.put('/api/settings', (req, res) => {
+    repo.setSettings(db, req.body as Record<string, string>)
+    ok(res, repo.getSettings(db))
+  })
+
+  // -------------------------------------------------------- membership types
+  app.get('/api/membership-types', (req, res) =>
+    ok(res, repo.listMembershipTypes(db, req.query.all === '1')))
+  app.post('/api/membership-types', (req, res) =>
+    ok(res, { id: repo.createMembershipType(db, req.body) }))
+  app.put('/api/membership-types/:id', (req, res) => {
+    repo.updateMembershipType(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+
+  // -------------------------------------------------------------- households
+  app.get('/api/households', (_req, res) => ok(res, repo.listHouseholds(db)))
+  app.get('/api/households/:id', (req, res) => {
+    const h = repo.getHousehold(db, int(req.params.id))
+    if (!h) { res.status(404).json({ error: 'Not found' }); return }
+    ok(res, h)
+  })
+  app.post('/api/households', (req, res) => ok(res, { id: repo.createHousehold(db, req.body) }))
+  app.put('/api/households/:id', (req, res) => {
+    repo.updateHousehold(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+  app.delete('/api/households/:id', (req, res) => {
+    repo.deleteHousehold(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
+
+  // ----------------------------------------------------------------- members
+  app.get('/api/members', (req, res) => ok(res, repo.listMembers(db, {
+    termYear: int(req.query.year, repo.currentTermYear(db)),
+    q: typeof req.query.q === 'string' ? req.query.q : undefined,
+    status: typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined
+  })))
+  app.get('/api/members/:id', (req, res) => {
+    const m = repo.getMember(db, int(req.params.id))
+    if (!m) { res.status(404).json({ error: 'Not found' }); return }
+    ok(res, m)
+  })
+  app.post('/api/members', (req, res) => ok(res, { id: repo.createMember(db, req.body) }))
+  app.put('/api/members/:id', (req, res) => {
+    repo.updateMember(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+  app.delete('/api/members/:id', (req, res) => {
+    repo.deleteMember(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
+
+  // ------------------------------------------------------------- memberships
+  app.get('/api/memberships', (req, res) =>
+    ok(res, repo.listMemberships(db, int(req.query.year, repo.currentTermYear(db)))))
+  app.get('/api/memberships/:householdId', (req, res) =>
+    ok(res, repo.getMembership(db, int(req.params.householdId),
+      int(req.query.year, repo.currentTermYear(db))) ?? null))
+  app.post('/api/memberships', (req, res) => {
+    const id = repo.upsertMembership(db, req.body)
+    const posting = syncDuesPosting(db, id)
+    ok(res, { id, posting })
+  })
+  app.delete('/api/memberships/:id', (req, res) => {
+    const id = int(req.params.id)
+    repo.voidMembership(db, id)
+    syncDuesPosting(db, id)   // pulls the matching journal entry with it
+    ok(res, { ok: true })
+  })
+
+  // -------------------------------------------------------------- work hours
+  app.get('/api/work-hours', (req, res) => ok(res, repo.listWorkHours(
+    db, int(req.query.member_id), int(req.query.year, repo.currentTermYear(db)))))
+  app.post('/api/work-hours', (req, res) => ok(res, { id: repo.createWorkHours(db, req.body) }))
+  app.delete('/api/work-hours/:id', (req, res) => {
+    repo.deleteWorkHours(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
+
+  // ------------------------------------------------------------------- audit
+  app.get('/api/audit', (req, res) => ok(res, repo.recentAudit(db, int(req.query.limit, 200))))
+  app.get('/api/audit/:table/:id', (req, res) =>
+    ok(res, repo.auditForRow(db, String(req.params.table), int(req.params.id))))
+
+  // ------------------------------------------------------------------ backup
+  app.get('/api/backup/list', (_req, res) => {
+    const dir = repo.getSettings(db)['backup_dir'] ?? ''
+    ok(res, listSnapshots(dir).map((s) => ({ ...s, takenAt: s.takenAt.toISOString() })))
+  })
+  app.post('/api/backup/run', async (_req, res) => {
+    const s = repo.getSettings(db)
+    const result = await createSnapshot(db, {
+      dir: s['backup_dir'] ?? '',
+      mirrorDir: s['backup_mirror_dir'] || undefined,
+      keepRolling: int(s['backup_keep_rolling'], 5),
+      keepMonthly: int(s['backup_keep_monthly'], 12)
+    })
+    if (result.ok) repo.setSettings(db, { last_backup_at: new Date().toISOString() })
+    res.status(result.ok ? 200 : 400).json(result)
+  })
+  /** Proves the newest snapshot actually opens. An untested backup is not a backup. */
+  app.post('/api/backup/verify', (_req, res) => {
+    const dir = repo.getSettings(db)['backup_dir'] ?? ''
+    const newest = listSnapshots(dir)[0]
+    if (!newest) { res.status(400).json({ ok: false, error: 'No snapshots to verify.' }); return }
+    const problem = verifySnapshot(newest.path)
+    ok(res, { ok: problem === null, file: newest.file, error: problem ?? undefined })
+  })
+
+  // ------------------------------------------------------------------ import
+  /** Dry run by default: the treasurer sees exactly what will happen first. */
+  app.post('/api/import/members/plan', (req, res) => {
+    const rows = parseCsv(String(req.body?.csv ?? ''))
+    ok(res, planMemberImport(db, rows, req.body?.mapping ?? {}))
+  })
+  app.post('/api/import/members/apply', (req, res) => {
+    const rows = parseCsv(String(req.body?.csv ?? ''))
+    const plan = planMemberImport(db, rows, req.body?.mapping ?? {})
+    ok(res, applyMemberImport(db, plan))
+  })
+
+
+  // ---------------------------------------------------------------- accounts
+  app.get('/api/accounts', (req, res) =>
+    ok(res, L.listAccounts(db, { includeInactive: req.query.all === '1' })))
+  app.post('/api/accounts', (req, res) => ok(res, { id: L.createAccount(db, req.body) }))
+  app.put('/api/accounts/:id', (req, res) => {
+    L.updateAccount(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+  app.delete('/api/accounts/:id', (req, res) => {
+    L.deleteAccount(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
+
+  // ------------------------------------------------------------ transactions
+  app.get('/api/entries', (req, res) => ok(res, L.listEntries(db, {
+    from: req.query.from as string | undefined,
+    to: req.query.to as string | undefined,
+    accountId: req.query.account ? int(req.query.account) : undefined,
+    limit: req.query.limit ? int(req.query.limit) : undefined
+  })))
+  app.get('/api/entries/:id', (req, res) => {
+    const e = L.getEntry(db, int(req.params.id))
+    if (!e) { res.status(404).json({ error: 'Not found' }); return }
+    ok(res, e)
+  })
+  app.post('/api/entries', (req, res) => ok(res, { id: L.postEntry(db, req.body) }))
+  app.put('/api/entries/:id', (req, res) => {
+    L.updateEntry(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+  app.delete('/api/entries/:id', (req, res) => {
+    L.voidEntry(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
+
+  // ---------------------------------------------------------------- register
+  app.get('/api/register/:accountId', (req, res) => ok(res, L.register(db, int(req.params.accountId), {
+    from: req.query.from as string | undefined,
+    to: req.query.to as string | undefined
+  })))
+  app.post('/api/register/lines/:lineId/cleared', (req, res) => {
+    L.setCleared(db, int(req.params.lineId), (req.body?.cleared_on as string) || null)
+    ok(res, { ok: true })
+  })
+
+  // ----------------------------------------------------------------- reports
+  app.get('/api/reports/statement', (req, res) => {
+    const to = (req.query.to as string) || new Date().toISOString().slice(0, 10)
+    const from = (req.query.from as string) || `${to.slice(0, 7)}-01`
+    ok(res, buildStatement(db, from, to))
+  })
+  app.get('/api/reports/trial-balance', (req, res) =>
+    ok(res, L.trialBalance(db, req.query.asOf as string | undefined)))
+  app.get('/api/reports/nonmember', (req, res) => {
+    const year = (req.query.year as string) || String(new Date().getFullYear())
+    ok(res, nonMemberIncome(db, `${year}-01-01`, `${year}-12-31`))
+  })
+  /** Should always report clean; if it does not, the statements cannot be trusted. */
+  app.get('/api/reports/ledger-health', (_req, res) => {
+    const unbalanced = L.unbalancedEntries(db)
+    const tb = L.trialBalance(db)
+    ok(res, { unbalanced, balanced: tb.balanced, totalDebit: tb.totalDebit, totalCredit: tb.totalCredit })
+  })
+
+  // ---------------------------------------------------------------- branding
+  app.get('/api/branding/logo', (_req, res) => {
+    const file = repo.getSettings(db)['club_logo']
+    if (!file || !opts.brandingDir) { ok(res, { dataUrl: null }); return }
+    const path = join(opts.brandingDir, file)
+    if (!existsSync(path)) { ok(res, { dataUrl: null }); return }
+    const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+                   '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' }[
+      extname(path).toLowerCase()] ?? 'image/png'
+    ok(res, { dataUrl: `data:${mime};base64,${readFileSync(path).toString('base64')}` })
+  })
+
+  // Errors become JSON, not an HTML stack trace the renderer cannot parse.
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(400).json({ error: err.message })
+  })
+
+  return app
+}
+
+export function startServer(
+  db: DB, token: string, port = 0, opts: AppOptions = {}
+): Promise<ServerHandle> {
+  return new Promise((resolve, reject) => {
+    const app = buildApp(db, token, opts)
+    const server = app.listen(port, '127.0.0.1')
+    server.once('listening', () => {
+      const addr = server.address()
+      const bound = typeof addr === 'object' && addr ? addr.port : port
+      resolve({ server, port: bound, token })
+    })
+    server.once('error', reject)
+  })
+}

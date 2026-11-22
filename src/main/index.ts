@@ -1,0 +1,222 @@
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { randomBytes } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { openDatabase, setAuditActor, type DB } from './db/connection.ts'
+import { applyMigrations } from './db/migrate.ts'
+import { MIGRATIONS } from './db/migrations/index.ts'
+import { installAuditTriggers } from './db/audit.ts'
+import { startServer, type ServerHandle } from './server.ts'
+import { createSnapshot } from './backup.ts'
+import * as repo from './repo.ts'
+
+let db: DB | null = null
+let api: ServerHandle | null = null
+let win: BrowserWindow | null = null
+let backupTimer: NodeJS.Timeout | null = null
+
+const TOKEN = randomBytes(24).toString('hex')
+
+/**
+ * Where the club's records live.
+ *
+ *  1. CLUB_MANAGER_DATA, if set -- used for tests and throwaway copies.
+ *  2. A `club-data` folder sitting next to the executable -- portable mode. The
+ *     whole app plus its records is then one folder you can copy to a USB stick
+ *     or hand to another officer, with nothing left behind in AppData.
+ *  3. Otherwise the normal per-user AppData location.
+ *
+ * Only checked for a packaged build: in development `process.execPath` is the
+ * Electron binary inside node_modules, which is not where data belongs.
+ */
+function resolveDataHome(): string | null {
+  const fromEnv = process.env['CLUB_MANAGER_DATA']
+  if (fromEnv) return fromEnv
+  if (app.isPackaged) {
+    const beside = join(dirname(process.execPath), 'club-data')
+    if (existsSync(beside)) return beside
+  }
+  return null
+}
+
+const dataHome = resolveDataHome()
+if (dataHome) app.setPath('userData', dataHome)
+
+const dbPath = (): string => join(app.getPath('userData'), 'data', 'clubmanager.db')
+const brandingDir = (): string => join(app.getPath('userData'), 'branding')
+
+/**
+ * Two processes writing one SQLite file is the fastest way to lose a club's
+ * books, so a second launch just focuses the window that already exists.
+ */
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  })
+}
+
+function openAndPrepare(): DB {
+  const handle = openDatabase(dbPath())
+  applyMigrations(handle, MIGRATIONS)
+  installAuditTriggers(handle)
+  setAuditActor(handle, repo.getSettings(handle)['operator_name'] ?? 'Club Officer')
+  return handle
+}
+
+async function snapshotIfConfigured(reason: string): Promise<void> {
+  if (!db) return
+  const s = repo.getSettings(db)
+  if (!s['backup_dir']) return
+  const res = await createSnapshot(db, {
+    dir: s['backup_dir'],
+    mirrorDir: s['backup_mirror_dir'] || undefined,
+    keepRolling: Number(s['backup_keep_rolling'] ?? 5),
+    keepMonthly: Number(s['backup_keep_monthly'] ?? 12)
+  })
+  if (res.ok) {
+    repo.setSettings(db, { last_backup_at: new Date().toISOString() })
+    console.log(`[backup] ${reason}: ${res.snapshot?.file}`)
+  } else {
+    console.error(`[backup] ${reason} failed: ${res.error}`)
+  }
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 1024,
+    minHeight: 640,
+    show: false,
+    title: 'Club Manager',
+    icon: join(__dirname, '../../assets/brand/app.ico'),
+    backgroundColor: '#f7f6f3',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  })
+
+  win.once('ready-to-show', () => win?.show())
+  win.on('closed', () => { win = null })
+
+  // External links open in the real browser, never inside the app window.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) void win.loadURL(devUrl)
+  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+}
+
+app.whenReady().then(async () => {
+  db = openAndPrepare()
+  api = await startServer(db, TOKEN, 0, { brandingDir: brandingDir() })
+  console.log(`[api] http://127.0.0.1:${api.port}`)
+
+  ipcMain.handle('bfm:config', () => ({
+    apiBase: `http://127.0.0.1:${api?.port}/api`,
+    token: TOKEN,
+    dataDir: app.getPath('userData'),
+    portable: dataHome !== null
+  }))
+
+  ipcMain.handle('bfm:chooseFolder', async (_e, title: string) => {
+    const r = await dialog.showOpenDialog(win!, {
+      title,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    return r.canceled ? null : (r.filePaths[0] ?? null)
+  })
+
+  ipcMain.handle('bfm:chooseCsv', async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: 'Choose a spreadsheet exported as CSV',
+      filters: [{ name: 'CSV files', extensions: ['csv', 'txt'] }],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const { readFileSync } = await import('node:fs')
+    return { path: r.filePaths[0], text: readFileSync(r.filePaths[0], 'utf8') }
+  })
+
+  /** Copies the club's logo into the data folder so it travels with the records. */
+  ipcMain.handle('bfm:chooseLogo', async () => {
+    const r = await dialog.showOpenDialog(win!, {
+      title: 'Choose the club logo',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] }],
+      properties: ['openFile']
+    })
+    if (r.canceled || !r.filePaths[0] || !db) return null
+
+    const source = r.filePaths[0]
+    if (statSync(source).size > 4 * 1024 * 1024) {
+      return { error: 'That image is larger than 4 MB. Please use a smaller one.' }
+    }
+
+    const dir = brandingDir()
+    mkdirSync(dir, { recursive: true })
+    // only ever one logo on disk, so switching does not leave the old one behind
+    for (const old of readdirSync(dir)) {
+      if (old.startsWith('logo.')) rmSync(join(dir, old), { force: true })
+    }
+    const ext = (source.match(/\.[a-z0-9]+$/i)?.[0] ?? '.png').toLowerCase()
+    const file = `logo${ext}`
+    copyFileSync(source, join(dir, file))
+    repo.setSettings(db, { club_logo: file })
+    return { file }
+  })
+
+  ipcMain.handle('bfm:clearLogo', () => {
+    const dir = brandingDir()
+    if (existsSync(dir)) {
+      for (const old of readdirSync(dir)) {
+        if (old.startsWith('logo.')) rmSync(join(dir, old), { force: true })
+      }
+    }
+    if (db) repo.setSettings(db, { club_logo: '' })
+    return { ok: true }
+  })
+
+  ipcMain.handle('bfm:revealPath', (_e, p: string) => shell.showItemInFolder(p))
+  ipcMain.handle('bfm:setOperator', (_e, name: string) => {
+    if (db) setAuditActor(db, name)
+  })
+
+  createWindow()
+
+  // A clubhouse laptop stays open for hours; a snapshot every six is cheap.
+  backupTimer = setInterval(() => void snapshotIfConfigured('scheduled'), 6 * 60 * 60 * 1000)
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
+
+// The most valuable snapshot is the one taken right after the last edit of the
+// session, so quitting takes one before the database closes.
+let shuttingDown = false
+app.on('before-quit', (e) => {
+  if (shuttingDown) return
+  e.preventDefault()
+  shuttingDown = true
+  if (backupTimer) clearInterval(backupTimer)
+  void (async () => {
+    try { await snapshotIfConfigured('on quit') } catch { /* never block shutdown */ }
+    try { api?.server.close() } catch { /* ignore */ }
+    try { db?.close() } catch { /* ignore */ }
+    app.quit()
+  })()
+})

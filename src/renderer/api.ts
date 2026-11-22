@@ -1,0 +1,249 @@
+import type {
+  AuditEntry, Household, Member, MemberRow, Membership, MembershipType, WorkHourEntry
+} from '../shared/types'
+
+export interface BfmBridge {
+  config(): Promise<{ apiBase: string; token: string; dataDir: string; portable: boolean }>
+  chooseFolder(title: string): Promise<string | null>
+  chooseCsv(): Promise<{ path: string; text: string } | null>
+  chooseLogo(): Promise<{ file?: string; error?: string } | null>
+  clearLogo(): Promise<{ ok: true }>
+  revealPath(path: string): Promise<void>
+  setOperator(name: string): Promise<void>
+}
+
+declare global {
+  interface Window { bfm: BfmBridge }
+}
+
+let base = ''
+let token = ''
+let appInfo = { dataDir: '', portable: false }
+
+export const info = (): { dataDir: string; portable: boolean } => appInfo
+
+export async function initApi(): Promise<void> {
+  const cfg = await window.bfm.config()
+  base = cfg.apiBase
+  token = cfg.token
+  appInfo = { dataDir: cfg.dataDir, portable: cfg.portable }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-bfm-token': token },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  })
+  const text = await res.text()
+  const data = text ? JSON.parse(text) : null
+  if (!res.ok) throw new Error(data?.error ?? `Request failed (${res.status})`)
+  return data as T
+}
+
+const qs = (params: Record<string, string | number | undefined>): string => {
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') p.set(k, String(v))
+  }
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
+export interface SnapshotInfo { file: string; path: string; takenAt: string; bytes: number }
+export interface BackupRunResult { ok: boolean; snapshot?: SnapshotInfo; error?: string; pruned: string[] }
+export interface PlannedRow {
+  line: number
+  action: 'create' | 'skip'
+  member: Record<string, unknown>
+  householdName: string
+  issues: string[]
+}
+export interface ImportPlan {
+  columns: string[]
+  mapping: Record<string, string>
+  rows: PlannedRow[]
+  summary: { total: number; willCreate: number; willSkip: number; newHouseholds: number }
+}
+
+export type AccountType = 'asset' | 'liability' | 'net_assets' | 'revenue' | 'expense'
+export type MemberScope = 'member' | 'nonmember' | 'n/a'
+
+export interface Account {
+  id: number
+  entity_id: number
+  parent_id: number | null
+  code: string
+  name: string
+  type: AccountType
+  is_bank: 0 | 1
+  description: string | null
+  sort_order: number
+  active: 0 | 1
+}
+
+export interface JournalLine {
+  id: number
+  entry_id: number
+  account_id: number
+  debit_cents: number
+  credit_cents: number
+  memo: string | null
+  member_scope: MemberScope
+  cleared_on: string | null
+  account_code?: string
+  account_name?: string
+}
+
+export interface JournalEntry {
+  id: number
+  entry_date: string
+  memo: string | null
+  reference: string | null
+  payee: string | null
+  source: 'manual' | 'dues' | 'import' | 'opening'
+  source_id: number | null
+  lines: JournalLine[]
+}
+
+export interface RegisterRow {
+  line_id: number
+  entry_id: number
+  entry_date: string
+  payee: string | null
+  memo: string | null
+  reference: string | null
+  source: string
+  debit_cents: number
+  credit_cents: number
+  cleared_on: string | null
+  running_cents: number
+  other_accounts: string | null
+}
+
+export interface StatementLine {
+  id: number
+  depth: number
+  code: string
+  name: string
+  type: AccountType
+  isParent: boolean
+  opening: number
+  period: number
+  closing: number
+  ytd: number
+}
+
+export interface StatementSection {
+  title: string
+  lines: StatementLine[]
+  total: { opening: number; period: number; closing: number; ytd: number }
+}
+
+export interface Statement {
+  from: string
+  to: string
+  balanceSheet: {
+    assets: StatementSection
+    liabilities: StatementSection
+    equity: StatementSection
+    netIncome: { period: number; ytd: number }
+    retainedEarnings: number
+    totalAssets: number
+    totalLiabilitiesAndEquity: number
+    balances: boolean
+  }
+  activities: {
+    income: StatementSection
+    expenses: StatementSection
+    net: { opening: number; period: number; closing: number; ytd: number }
+  }
+}
+
+export interface NonMemberIncome {
+  memberCents: number
+  nonMemberCents: number
+  untaggedCents: number
+  totalCents: number
+  nonMemberPercent: number
+  overThreshold: boolean
+  byAccount: Array<{ code: string; name: string; member: number; nonMember: number; untagged: number }>
+}
+
+export const api = {
+  health: () => call<{ status: string; schemaVersion: number; integrity: string }>('GET', '/health'),
+
+  getSettings: () => call<Record<string, string>>('GET', '/settings'),
+  saveSettings: (v: Record<string, string>) => call<Record<string, string>>('PUT', '/settings', v),
+
+  membershipTypes: (all = false) =>
+    call<MembershipType[]>('GET', `/membership-types${all ? '?all=1' : ''}`),
+  createMembershipType: (b: Record<string, unknown>) =>
+    call<{ id: number }>('POST', '/membership-types', b),
+  updateMembershipType: (id: number, b: Record<string, unknown>) =>
+    call<{ ok: true }>('PUT', `/membership-types/${id}`, b),
+
+  households: () => call<Household[]>('GET', '/households'),
+  household: (id: number) => call<Household>('GET', `/households/${id}`),
+  createHousehold: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/households', b),
+  updateHousehold: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/households/${id}`, b),
+  deleteHousehold: (id: number) => call<{ ok: true }>('DELETE', `/households/${id}`),
+
+  members: (p: { year?: number; q?: string; status?: string } = {}) =>
+    call<MemberRow[]>('GET', `/members${qs(p)}`),
+  member: (id: number) => call<Member>('GET', `/members/${id}`),
+  createMember: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/members', b),
+  updateMember: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/members/${id}`, b),
+  deleteMember: (id: number) => call<{ ok: true }>('DELETE', `/members/${id}`),
+
+  memberships: (year: number) => call<Membership[]>('GET', `/memberships${qs({ year })}`),
+  membershipFor: (householdId: number, year: number) =>
+    call<Membership | null>('GET', `/memberships/${householdId}${qs({ year })}`),
+  saveMembership: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/memberships', b),
+  voidMembership: (id: number) => call<{ ok: true }>('DELETE', `/memberships/${id}`),
+
+  workHours: (memberId: number, year: number) =>
+    call<WorkHourEntry[]>('GET', `/work-hours${qs({ member_id: memberId, year })}`),
+  addWorkHours: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/work-hours', b),
+  deleteWorkHours: (id: number) => call<{ ok: true }>('DELETE', `/work-hours/${id}`),
+
+  recentAudit: (limit = 200) => call<AuditEntry[]>('GET', `/audit${qs({ limit })}`),
+  auditFor: (table: string, id: number) => call<AuditEntry[]>('GET', `/audit/${table}/${id}`),
+
+  backupList: () => call<SnapshotInfo[]>('GET', '/backup/list'),
+  backupRun: () => call<BackupRunResult>('POST', '/backup/run', {}),
+  backupVerify: () => call<{ ok: boolean; file: string; error?: string }>('POST', '/backup/verify', {}),
+
+  importPlan: (csv: string, mapping: Record<string, string> = {}) =>
+    call<ImportPlan>('POST', '/import/members/plan', { csv, mapping }),
+  importApply: (csv: string, mapping: Record<string, string> = {}) =>
+    call<{ created: number; skipped: number; householdsCreated: number }>(
+      'POST', '/import/members/apply', { csv, mapping }),
+
+  // ------------------------------------------------------------- accounting
+  accounts: (all = false) => call<Account[]>('GET', `/accounts${all ? '?all=1' : ''}`),
+  createAccount: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/accounts', b),
+  updateAccount: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/accounts/${id}`, b),
+  deleteAccount: (id: number) => call<{ ok: true }>('DELETE', `/accounts/${id}`),
+
+  entries: (p: { from?: string; to?: string; account?: number; limit?: number } = {}) =>
+    call<JournalEntry[]>('GET', `/entries${qs(p)}`),
+  entry: (id: number) => call<JournalEntry>('GET', `/entries/${id}`),
+  postEntry: (b: Record<string, unknown>) => call<{ id: number }>('POST', '/entries', b),
+  updateEntry: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/entries/${id}`, b),
+  voidEntry: (id: number) => call<{ ok: true }>('DELETE', `/entries/${id}`),
+
+  register: (accountId: number, p: { from?: string; to?: string } = {}) =>
+    call<RegisterRow[]>('GET', `/register/${accountId}${qs(p)}`),
+  setCleared: (lineId: number, cleared_on: string | null) =>
+    call<{ ok: true }>('POST', `/register/lines/${lineId}/cleared`, { cleared_on }),
+
+  statement: (from: string, to: string) => call<Statement>('GET', `/reports/statement${qs({ from, to })}`),
+  nonMemberIncome: (year: number) => call<NonMemberIncome>('GET', `/reports/nonmember${qs({ year })}`),
+  ledgerHealth: () => call<{
+    unbalanced: Array<{ id: number; entry_date: string; difference: number }>
+    balanced: boolean; totalDebit: number; totalCredit: number
+  }>('GET', '/reports/ledger-health'),
+
+  logo: () => call<{ dataUrl: string | null }>('GET', '/branding/logo')
+}

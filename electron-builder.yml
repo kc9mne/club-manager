@@ -1,0 +1,34 @@
+appId: com.clubmanager.app
+productName: Club Manager
+copyright: Club Manager
+
+directories:
+  output: release
+  buildResources: assets/brand
+
+files:
+  - out/**/*
+  - assets/brand/app.ico
+  - package.json
+
+# better-sqlite3 ships a prebuilt binary that loads in Electron as-is. Rebuilding
+# from source would need Visual Studio build tools, which the club's machine will
+# not have -- so don't try.
+npmRebuild: false
+
+asarUnpack:
+  - "**/node_modules/better-sqlite3/**"
+
+win:
+  icon: assets/brand/app.ico
+  target:
+    - target: nsis
+      arch: [x64]
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Club Manager
