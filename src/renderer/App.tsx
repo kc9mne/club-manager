@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { api, initApi } from './api.ts'
+import { api, clearSession, initApi, type SignedIn } from './api.ts'
 import fallbackLogo from './assets/logo-white.png'
 import { ErrorBar, useAsync } from './components/ui.tsx'
 import Dashboard from './pages/Dashboard.tsx'
@@ -13,6 +13,7 @@ import Money from './pages/Money.tsx'
 import Statement from './pages/Statement.tsx'
 import Accounts from './pages/Accounts.tsx'
 import SetupWizard from './pages/SetupWizard.tsx'
+import SignIn from './pages/SignIn.tsx'
 
 export type Page =
   | 'dashboard' | 'members' | 'dues' | 'money' | 'statement'
@@ -34,23 +35,54 @@ const NAV_TOOLS: Array<{ id: Page; label: string }> = [
   { id: 'settings', label: 'Setup' }
 ]
 
+/** Which screens a person's role lets them open. */
+function visibleTo(who: SignedIn, page: Page): boolean {
+  const has = (c: string): boolean => who.capabilities.includes(c)
+  switch (page) {
+    case 'money':
+    case 'accounts':
+    case 'backup':
+    case 'settings':
+      return has('admin') || has('books:write')
+    case 'statement':
+      return has('reports:read')
+    case 'import':
+      return has('members:write')
+    case 'members':
+      return has('members:write') || has('hours:write')
+    case 'dues':
+      return has('payments:write')
+    default:
+      return true
+  }
+}
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [bootError, setBootError] = useState<string | null>(null)
   const [page, setPage] = useState<Page>('dashboard')
+  const [who, setWho] = useState<SignedIn | null>(null)
+  const [needsFirstUser, setNeedsFirstUser] = useState(false)
+  const [authChecked, setAuthChecked] = useState(false)
 
   useEffect(() => {
     initApi()
       .then(() => api.health())
-      .then(() => setReady(true))
+      .then(() => api.authState())
+      .then((state) => {
+        setNeedsFirstUser(state.needsFirstUser)
+        setAuthChecked(true)
+        setReady(true)
+      })
       .catch((e: Error) => setBootError(e.message))
   }, [])
 
-  const settings = useAsync(() => (ready ? api.getSettings() : Promise.resolve(null)), [ready])
+  const settings = useAsync(
+    () => (ready && who ? api.getSettings() : Promise.resolve(null)), [ready, who])
   // The club's own logo, if they have set one; otherwise the bundled mark.
   const branding = useAsync(
-    () => (ready ? api.logo() : Promise.resolve({ dataUrl: null })),
-    [ready, settings.data?.['club_logo']]
+    () => (ready && who ? api.logo() : Promise.resolve({ dataUrl: null })),
+    [ready, who, settings.data?.['club_logo']]
   )
 
   if (bootError) {
@@ -66,8 +98,19 @@ export default function App() {
     )
   }
 
-  if (!ready || settings.loading) {
+  if (!ready || !authChecked) {
     return <div className="main"><p className="muted">Starting up...</p></div>
+  }
+
+  // Nobody signed in yet -- or nobody exists at all, in which case the first
+  // thing the club does is create a treasurer.
+  if (!who) {
+    return <SignIn needsFirstUser={needsFirstUser}
+                   onSignedIn={(signed) => { setNeedsFirstUser(false); setWho(signed) }} />
+  }
+
+  if (settings.loading) {
+    return <div className="main"><p className="muted">Loading the club records...</p></div>
   }
 
   // First run: nothing works properly until dues and a backup folder are set.
@@ -88,7 +131,7 @@ export default function App() {
           </div>
         </div>
 
-        {NAV.map((n) => (
+        {NAV.filter((n) => visibleTo(who, n.id)).map((n) => (
           <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`}
                   onClick={() => setPage(n.id)}>
             {n.label}
@@ -97,7 +140,7 @@ export default function App() {
 
         <div className="nav-sep" />
 
-        {NAV_TOOLS.map((n) => (
+        {NAV_TOOLS.filter((n) => visibleTo(who, n.id)).map((n) => (
           <button key={n.id} className={`nav-item ${page === n.id ? 'active' : ''}`}
                   onClick={() => setPage(n.id)}>
             {n.label}
@@ -106,7 +149,15 @@ export default function App() {
 
         <div className="nav-foot">
           Season {termYear}<br />
-          Signed in as {settings.data['operator_name'] ?? 'Club Officer'}
+          {who.name} &mdash; {who.role}<br />
+          <button className="btn-link" style={{ color: '#8aa0bb', paddingLeft: 0 }}
+                  onClick={() => {
+                    void api.signOut().catch(() => undefined)
+                    clearSession()
+                    setWho(null)
+                  }}>
+            Sign out
+          </button>
         </div>
       </nav>
 

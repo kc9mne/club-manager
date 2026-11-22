@@ -9,7 +9,8 @@ import { applyMigrations } from '../src/main/db/migrate.ts'
 import { ALL_MIGRATIONS as MIGRATIONS } from './helpers.ts'
 import { installAuditTriggers } from '../src/main/db/audit.ts'
 import * as L from '../src/main/ledger.ts'
-import { buildStatement, nonMemberIncome } from '../src/main/reports.ts'
+import { buildStatement, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
+  from '../src/main/reports.ts'
 
 // account ids seeded by 004_coa
 const BANK = 101
@@ -411,5 +412,119 @@ test('the P&L starts again each year, while the balance sheet carries forward', 
       'the bank balance does carry forward across the year end')
     assert.equal(march.balanceSheet.assets.total.closing, 62500)
     assert.equal(march.balanceSheet.balances, true)
+  })
+})
+
+// ------------------------------------------------------- financial year
+test('the financial year start is worked out correctly for any start month', () => {
+  // calendar year club
+  assert.equal(fiscalYearStart('2026-03-15', 1), '2026-01-01')
+  assert.equal(fiscalYearStart('2026-12-31', 1), '2026-01-01')
+
+  // April-to-March club: March belongs to the year that began the previous April
+  assert.equal(fiscalYearStart('2026-04-01', 4), '2026-04-01')
+  assert.equal(fiscalYearStart('2026-11-22', 4), '2026-04-01')
+  assert.equal(fiscalYearStart('2027-03-31', 4), '2026-04-01')
+  assert.equal(fiscalYearStart('2027-04-01', 4), '2027-04-01')
+
+  // and the year ends the day before it starts again
+  assert.equal(fiscalYearEnd('2026-04-01'), '2027-03-31')
+  assert.equal(fiscalYearEnd('2026-01-01'), '2026-12-31')
+
+  // nonsense start months are clamped rather than producing a broken date
+  assert.equal(fiscalYearStart('2026-06-01', 0), '2026-01-01')
+  assert.equal(fiscalYearStart('2026-06-01', 13), '2025-12-01')
+})
+
+test('year-to-date follows the club financial year, not the calendar', () => {
+  withDb((db) => {
+    deposit(db, '2026-02-10', 10000)   // before an April start, after a January start
+    deposit(db, '2026-05-10', 2500)
+    deposit(db, '2026-11-10', 4000)
+
+    // January-start club in November: everything this calendar year counts
+    const calendar = buildStatement(db, '2026-11-01', '2026-11-30', 1)
+    assert.equal(calendar.activities.income.total.ytd, 16500)
+
+    // April-start club in November: February fell in the PREVIOUS financial year
+    const april = buildStatement(db, '2026-11-01', '2026-11-30', 4)
+    assert.equal(april.activities.income.total.ytd, 6500,
+      'February is last financial year for an April-start club')
+    assert.equal(april.activities.income.total.opening, 2500,
+      'opening runs from April, not January')
+    assert.equal(april.activities.income.total.period, 4000)
+  })
+})
+
+test('an April-start club still balances across its year end', () => {
+  withDb((db) => {
+    deposit(db, '2026-05-01', 30000)
+    spend(db, '2026-06-01', 10000)
+    deposit(db, '2027-05-01', 5000)     // next financial year
+
+    const after = buildStatement(db, '2027-05-01', '2027-05-31', 4)
+    assert.equal(after.balanceSheet.balances, true)
+    assert.equal(after.activities.income.total.ytd, 5000, 'the new year starts clean')
+    assert.equal(after.balanceSheet.retainedEarnings, 20000,
+      "last financial year's surplus moves into equity")
+  })
+})
+
+// -------------------------------------------------------- opening balances
+test('opening balances can be entered, revised, and keep the books balanced', () => {
+  withDb((db) => {
+    const before = L.getOpeningBalances(db)
+    assert.equal(before.asOf, null)
+    assert.ok(before.accounts.length >= 2, 'every bank account is offered')
+    assert.ok(before.accounts.every((a) => a.cents === 0))
+
+    L.setOpeningBalances(db, '2026-01-01', [
+      { account_id: BANK, cents: 1025319 },
+      { account_id: 102, cents: 5000 }      // petty cash
+    ])
+
+    const saved = L.getOpeningBalances(db)
+    assert.equal(saved.asOf, '2026-01-01')
+    assert.equal(saved.accounts.find((a) => a.account_id === BANK)!.cents, 1025319)
+    assert.equal(L.trialBalance(db).balanced, true)
+    assert.deepEqual(L.unbalancedEntries(db), [])
+
+    // revising replaces the entry rather than stacking a second one
+    L.setOpeningBalances(db, '2026-01-01', [{ account_id: BANK, cents: 900000 }])
+    assert.equal(L.listEntries(db).filter((e) => e.source === 'opening').length, 1)
+    assert.equal(L.getOpeningBalances(db).accounts.find((a) => a.account_id === BANK)!.cents, 900000)
+    assert.equal(L.getOpeningBalances(db).accounts.find((a) => a.account_id === 102)!.cents, 0)
+    assert.equal(L.trialBalance(db).balanced, true)
+  })
+})
+
+test('an overdrawn opening balance still balances', () => {
+  withDb((db) => {
+    L.setOpeningBalances(db, '2026-01-01', [{ account_id: BANK, cents: -25000 }])
+    assert.equal(L.trialBalance(db).balanced, true)
+    assert.equal(L.register(db, BANK)[0]!.running_cents, -25000)
+  })
+})
+
+test('clearing every opening balance removes the entry', () => {
+  withDb((db) => {
+    L.setOpeningBalances(db, '2026-01-01', [{ account_id: BANK, cents: 50000 }])
+    assert.equal(L.getOpeningBalances(db).entryId !== null, true)
+
+    L.setOpeningBalances(db, '2026-01-01', [{ account_id: BANK, cents: 0 }])
+    assert.equal(L.getOpeningBalances(db).entryId, null)
+    assert.equal(L.listEntries(db).length, 0)
+  })
+})
+
+test('the opening balance shows up as the first line of the register', () => {
+  withDb((db) => {
+    L.setOpeningBalances(db, '2026-01-01', [{ account_id: BANK, cents: 100000 }])
+    deposit(db, '2026-02-01', 5000)
+
+    const rows = L.register(db, BANK)
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0]!.entry_date, '2026-01-01')
+    assert.deepEqual(rows.map((r) => r.running_cents), [100000, 105000])
   })
 })

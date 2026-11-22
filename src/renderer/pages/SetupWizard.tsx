@@ -72,13 +72,13 @@ export default function SetupWizard({ settings, onDone }: {
     : backupDir.trim().length > 0
 
   return (
-    <div style={{ background: 'var(--green-dark)', minHeight: '100vh', padding: '40px 20px' }}>
+    <div style={{ background: 'var(--brand-dark)', minHeight: '100vh', padding: '40px 20px' }}>
       <div style={{ maxWidth: 720, margin: '0 auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 24 }}>
           <img src={logo} alt="" style={{ width: 76 }} />
           <div>
             <div style={{ color: '#fff', fontSize: 22, fontWeight: 700 }}>Welcome to Club Manager</div>
-            <div style={{ color: '#9db3a4', fontSize: 14 }}>
+            <div style={{ color: '#8aa0bb', fontSize: 14 }}>
               Three short steps and you are ready to add members.
             </div>
           </div>
@@ -198,7 +198,7 @@ export default function SetupWizard({ settings, onDone }: {
               ? <button className="btn-primary" disabled={!canAdvance} onClick={() => setStep(step + 1)}>
                   Continue
                 </button>
-              : <button className="btn-gold" disabled={!canAdvance || busy} onClick={() => void finish()}>
+              : <button className="btn-accent" disabled={!canAdvance || busy} onClick={() => void finish()}>
                   {busy ? 'Saving...' : 'Finish setup'}
                 </button>}
           </div>

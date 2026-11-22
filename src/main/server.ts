@@ -6,8 +6,10 @@ import * as repo from './repo.ts'
 import { createSnapshot, listSnapshots, verifySnapshot } from './backup.ts'
 import { parseCsv, planMemberImport, applyMemberImport } from './import.ts'
 import * as L from './ledger.ts'
-import { buildStatement, nonMemberIncome } from './reports.ts'
+import { buildStatement, nonMemberIncome, fiscalYearStart, fiscalYearEnd } from './reports.ts'
 import { syncDuesPosting } from './postings.ts'
+import * as auth from './auth.ts'
+import { setAuditActor } from './db/connection.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 
@@ -48,6 +50,111 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
   })
 
   const ok = (res: Response, body: unknown): void => { res.json(body) }
+
+  /**
+   * A database with nobody in it yet -- a fresh install, or one upgraded from
+   * before sign-in existed -- is treated as the treasurer so the club is never
+   * locked out of its own records. The UI's first job is then to create a real
+   * treasurer. Once anyone exists this stops applying, and deleteUser() refuses
+   * to remove the last treasurer, so it cannot be reached again from the UI.
+   */
+  const effectiveSession = (req: Request): auth.Session | null => {
+    const found = auth.sessionFor(req.get('x-bfm-session') ?? undefined)
+    if (found) return found
+    if (auth.userCount(db) === 0) {
+      return {
+        token: 'bootstrap', userId: 0, name: 'Club Officer', role: 'treasurer',
+        capabilities: auth.capabilitiesOf('treasurer')
+      }
+    }
+    return null
+  }
+
+  const requires = (capability: auth.Capability) =>
+    (req: Request, res: Response, next: NextFunction): void => {
+      const session = effectiveSession(req)
+      if (!session) { res.status(401).json({ error: 'Please sign in first.' }); return }
+      if (!session.capabilities.includes(capability)) {
+        res.status(403).json({
+          error: `Your sign-in does not allow that. Ask a treasurer.`
+        })
+        return
+      }
+      // So the audit trail names the person, not a setting.
+      setAuditActor(db, session.name)
+      next()
+    }
+
+  const signedIn = (req: Request, res: Response, next: NextFunction): void => {
+    const session = effectiveSession(req)
+    if (!session) { res.status(401).json({ error: 'Please sign in first.' }); return }
+    setAuditActor(db, session.name)
+    next()
+  }
+
+  // -------------------------------------------------------------------- auth
+  app.get('/api/auth/state', (req, res) => {
+    const session = auth.sessionFor(req.get('x-bfm-session') ?? undefined)
+    ok(res, {
+      needsFirstUser: auth.userCount(db) === 0,
+      signedIn: session
+        ? { name: session.name, role: session.role, capabilities: session.capabilities }
+        : null
+    })
+  })
+
+  /** Names and roles only -- enough to draw the picker, nothing more. */
+  app.get('/api/auth/users', (_req, res) => ok(res, auth.listUsers(db).map((u) => ({
+    id: u.id, name: u.name, role: u.role, hasPin: u.hasPin
+  }))))
+
+  app.post('/api/auth/signin', (req, res) => {
+    try {
+      const session = auth.signIn(db, int(req.body?.user_id), String(req.body?.pin ?? ''))
+      ok(res, {
+        token: session.token, name: session.name,
+        role: session.role, capabilities: session.capabilities
+      })
+    } catch (e) {
+      res.status(401).json({ error: e instanceof Error ? e.message : 'Could not sign in.' })
+    }
+  })
+
+  app.post('/api/auth/signout', (req, res) => {
+    const token = req.get('x-bfm-session')
+    if (token) auth.signOut(token)
+    ok(res, { ok: true })
+  })
+
+  /** Only ever works on a database with nobody in it. */
+  app.post('/api/auth/first-user', (req, res) => {
+    if (auth.userCount(db) > 0) {
+      res.status(409).json({ error: 'This club already has people set up.' })
+      return
+    }
+    const id = auth.createUser(db, String(req.body?.name ?? ''), 'treasurer', String(req.body?.pin ?? ''))
+    ok(res, { id })
+  })
+
+  // ------------------------------------------------------------ user admin
+  app.get('/api/users', requires('admin'), (req, res) =>
+    ok(res, auth.listUsers(db, req.query.all === '1')))
+  app.post('/api/users', requires('admin'), (req, res) => ok(res, {
+    id: auth.createUser(db, String(req.body?.name ?? ''), req.body?.role as auth.Role,
+                        req.body?.pin ? String(req.body.pin) : undefined)
+  }))
+  app.put('/api/users/:id', requires('admin'), (req, res) => {
+    auth.updateUser(db, int(req.params.id), req.body)
+    ok(res, { ok: true })
+  })
+  app.post('/api/users/:id/pin', requires('admin'), (req, res) => {
+    auth.setPin(db, int(req.params.id), String(req.body?.pin ?? ''))
+    ok(res, { ok: true })
+  })
+  app.delete('/api/users/:id', requires('admin'), (req, res) => {
+    auth.deleteUser(db, int(req.params.id))
+    ok(res, { ok: true })
+  })
 
   // ------------------------------------------------------------------ health
   app.get('/api/health', (_req, res) => {
@@ -219,6 +326,13 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     ok(res, { ok: true })
   })
 
+  // -------------------------------------------------------- opening balances
+  app.get('/api/opening-balances', (_req, res) => ok(res, L.getOpeningBalances(db)))
+  app.post('/api/opening-balances', (req, res) => {
+    const id = L.setOpeningBalances(db, String(req.body?.as_of ?? ''), req.body?.balances ?? [])
+    ok(res, { entryId: id })
+  })
+
   // ---------------------------------------------------------------- register
   app.get('/api/register/:accountId', (req, res) => ok(res, L.register(db, int(req.params.accountId), {
     from: req.query.from as string | undefined,
@@ -230,16 +344,22 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
   })
 
   // ----------------------------------------------------------------- reports
+  const fiscalStart = (): number => int(repo.getSettings(db)['fiscal_year_start_month'], 1)
+
   app.get('/api/reports/statement', (req, res) => {
     const to = (req.query.to as string) || new Date().toISOString().slice(0, 10)
     const from = (req.query.from as string) || `${to.slice(0, 7)}-01`
-    ok(res, buildStatement(db, from, to))
+    ok(res, buildStatement(db, from, to, fiscalStart()))
   })
   app.get('/api/reports/trial-balance', (req, res) =>
     ok(res, L.trialBalance(db, req.query.asOf as string | undefined)))
+  /** Scoped to the club's financial year, not the calendar year. */
   app.get('/api/reports/nonmember', (req, res) => {
-    const year = (req.query.year as string) || String(new Date().getFullYear())
-    ok(res, nonMemberIncome(db, `${year}-01-01`, `${year}-12-31`))
+    const m = fiscalStart()
+    const anchor = (req.query.asOf as string) ||
+      `${(req.query.year as string) || new Date().getFullYear()}-12-31`
+    const start = fiscalYearStart(anchor, m)
+    ok(res, { ...nonMemberIncome(db, start, fiscalYearEnd(start)), yearLabel: start.slice(0, 4) })
   })
   /** Should always report clean; if it does not, the statements cannot be trusted. */
   app.get('/api/reports/ledger-health', (_req, res) => {

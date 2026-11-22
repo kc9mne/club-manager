@@ -438,3 +438,96 @@ export function register(db: DB, accountId: number, opts: { from?: string; to?: 
 export function setCleared(db: DB, lineId: number, clearedOn: string | null): void {
   db.prepare('UPDATE journal_line SET cleared_on = ? WHERE id = ?').run(clearedOn, lineId)
 }
+
+// -------------------------------------------------------- opening balances
+export interface OpeningBalance {
+  account_id: number
+  code: string
+  name: string
+  cents: number
+}
+
+export interface OpeningBalances {
+  asOf: string | null
+  entryId: number | null
+  accounts: OpeningBalance[]
+}
+
+const EQUITY_CODE = '3000'
+
+function openingEntry(db: DB): { id: number; entry_date: string } | undefined {
+  return db.prepare(
+    `SELECT id, entry_date FROM journal_entry
+      WHERE source = 'opening' AND deleted_at IS NULL
+      ORDER BY id LIMIT 1`
+  ).get() as { id: number; entry_date: string } | undefined
+}
+
+/** Every bank account, with whatever starting balance has been entered so far. */
+export function getOpeningBalances(db: DB): OpeningBalances {
+  const entry = openingEntry(db)
+  const banks = listAccounts(db, { includeInactive: true }).filter((a) => a.is_bank === 1)
+
+  const posted = new Map<number, number>()
+  if (entry) {
+    for (const l of db.prepare('SELECT account_id, debit_cents, credit_cents FROM journal_line WHERE entry_id = ?')
+      .all(entry.id) as Array<{ account_id: number; debit_cents: number; credit_cents: number }>) {
+      posted.set(l.account_id, l.debit_cents - l.credit_cents)
+    }
+  }
+
+  return {
+    asOf: entry?.entry_date ?? null,
+    entryId: entry?.id ?? null,
+    accounts: banks.map((a) => ({
+      account_id: a.id, code: a.code, name: a.name, cents: posted.get(a.id) ?? 0
+    }))
+  }
+}
+
+/**
+ * Records what was in each account on the day the club started using this app.
+ *
+ * The other side goes to Opening Balance Equity, so the books balance from the
+ * first day without anyone having to understand why. Re-saving replaces the
+ * entry rather than stacking a second one on top.
+ */
+export function setOpeningBalances(
+  db: DB, asOf: string, balances: Array<{ account_id: number; cents: number }>
+): number | null {
+  const equity = db.prepare(
+    `SELECT id FROM account WHERE code = ? AND deleted_at IS NULL LIMIT 1`
+  ).get(EQUITY_CODE) as { id: number } | undefined
+  if (!equity) throw new LedgerError('There is no Opening Balance Equity account to balance against.')
+
+  const nonZero = balances.filter((b) => Math.round(b.cents) !== 0)
+  const existing = openingEntry(db)
+
+  if (nonZero.length === 0) {
+    if (existing) voidEntry(db, existing.id)
+    return null
+  }
+
+  const total = nonZero.reduce((a, b) => a + Math.round(b.cents), 0)
+  const lines: JournalLineInput[] = nonZero.map((b) => Math.round(b.cents) > 0
+    ? { account_id: b.account_id, debit_cents: Math.round(b.cents) }
+    : { account_id: b.account_id, credit_cents: -Math.round(b.cents) })
+
+  // An overdrawn club would make the total negative; the equity side flips too.
+  lines.push(total >= 0
+    ? { account_id: equity.id, credit_cents: total }
+    : { account_id: equity.id, debit_cents: -total })
+
+  const input: JournalEntryInput = {
+    entry_date: asOf,
+    memo: 'Opening balances',
+    source: 'opening',
+    lines
+  }
+
+  if (existing) {
+    updateEntry(db, existing.id, input)
+    return existing.id
+  }
+  return postEntry(db, input)
+}

@@ -7,6 +7,7 @@ import { installAuditTriggers } from '../src/main/db/audit.ts'
 import * as repo from '../src/main/repo.ts'
 import * as L from '../src/main/ledger.ts'
 import { syncDuesPosting } from '../src/main/postings.ts'
+import * as auth from '../src/main/auth.ts'
 
 const ud = process.argv[2]
 rmSync(ud, { recursive: true, force: true }); mkdirSync(ud, { recursive: true })
@@ -143,6 +144,11 @@ let posted = 0
 for (const ms of L.listEntries(db, { limit: 1 }) && repo.listMemberships(db, Y)) {
   if (syncDuesPosting(db, ms.id).posted) posted++
 }
+
+// people, so the demo opens on the real sign-in screen
+auth.createUser(db, 'Jane Novak', 'treasurer', '1234')
+auth.createUser(db, 'Dave Platt', 'officer', '2345')
+auth.createUser(db, 'Event Helper', 'volunteer', '3456')
 
 const tb = L.trialBalance(db)
 console.log('seeded:', repo.listMembers(db, { termYear: Y }).length, 'members,',

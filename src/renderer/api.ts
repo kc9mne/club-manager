@@ -18,7 +18,14 @@ declare global {
 
 let base = ''
 let token = ''
+let session = ''
 let appInfo = { dataDir: '', portable: false }
+
+export type Role = 'treasurer' | 'officer' | 'volunteer'
+export interface SignedIn { name: string; role: Role; capabilities: string[] }
+
+export const setSession = (t: string): void => { session = t }
+export const clearSession = (): void => { session = '' }
 
 export const info = (): { dataDir: string; portable: boolean } => appInfo
 
@@ -32,7 +39,11 @@ export async function initApi(): Promise<void> {
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${base}${path}`, {
     method,
-    headers: { 'content-type': 'application/json', 'x-bfm-token': token },
+    headers: {
+      'content-type': 'application/json',
+      'x-bfm-token': token,
+      ...(session ? { 'x-bfm-session': session } : {})
+    },
     body: body === undefined ? undefined : JSON.stringify(body)
   })
   const text = await res.text()
@@ -244,6 +255,33 @@ export const api = {
     unbalanced: Array<{ id: number; entry_date: string; difference: number }>
     balanced: boolean; totalDebit: number; totalCredit: number
   }>('GET', '/reports/ledger-health'),
+
+  openingBalances: () => call<{
+    asOf: string | null
+    entryId: number | null
+    accounts: Array<{ account_id: number; code: string; name: string; cents: number }>
+  }>('GET', '/opening-balances'),
+  saveOpeningBalances: (as_of: string, balances: Array<{ account_id: number; cents: number }>) =>
+    call<{ entryId: number | null }>('POST', '/opening-balances', { as_of, balances }),
+
+  // ------------------------------------------------------------------ auth
+  authState: () => call<{ needsFirstUser: boolean; signedIn: SignedIn | null }>('GET', '/auth/state'),
+  signInUsers: () => call<Array<{ id: number; name: string; role: Role; hasPin: boolean }>>(
+    'GET', '/auth/users'),
+  signIn: (user_id: number, pin: string) =>
+    call<{ token: string; name: string; role: Role; capabilities: string[] }>(
+      'POST', '/auth/signin', { user_id, pin }),
+  signOut: () => call<{ ok: true }>('POST', '/auth/signout', {}),
+  createFirstUser: (name: string, pin: string) =>
+    call<{ id: number }>('POST', '/auth/first-user', { name, pin }),
+
+  users: (all = false) => call<Array<{
+    id: number; name: string; role: Role; active: 0 | 1; hasPin: boolean; last_seen_at: string | null
+  }>>('GET', `/users${all ? '?all=1' : ''}`),
+  createUser: (b: { name: string; role: Role; pin?: string }) => call<{ id: number }>('POST', '/users', b),
+  updateUser: (id: number, b: Record<string, unknown>) => call<{ ok: true }>('PUT', `/users/${id}`, b),
+  setUserPin: (id: number, pin: string) => call<{ ok: true }>('POST', `/users/${id}/pin`, { pin }),
+  deleteUser: (id: number) => call<{ ok: true }>('DELETE', `/users/${id}`),
 
   logo: () => call<{ dataUrl: string | null }>('GET', '/branding/logo')
 }

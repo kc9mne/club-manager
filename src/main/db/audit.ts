@@ -16,8 +16,18 @@ export const AUDITED_TABLES = [
   'account',
   'journal_entry',
   'journal_line',
-  'bank_reconciliation'
+  'bank_reconciliation',
+  'app_user'
 ] as const
+
+/**
+ * Columns kept out of the audit trail entirely. A PIN hash and its salt have
+ * no business being copied into a table that is, by design, append-only and
+ * readable from the Activity screen.
+ */
+const NEVER_AUDIT: Record<string, string[]> = {
+  app_user: ['pin_hash', 'pin_salt']
+}
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`
 const ACTOR = `COALESCE((SELECT actor FROM _audit_actor WHERE id = 1),'system')`
@@ -61,7 +71,8 @@ export function installAuditTriggers(db: DB): number {
 
     let count = 0
     for (const table of AUDITED_TABLES) {
-      const cols = columnsOf(db, table)
+      const excluded = NEVER_AUDIT[table] ?? []
+      const cols = columnsOf(db, table).filter((c) => !excluded.includes(c))
       if (cols.length === 0) continue
       // row_id is only meaningful for tables keyed by an integer id
       const hasId = cols.includes('id')

@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
-import { api, info, type Account } from '../api.ts'
-import { Chip, ErrorBar, Field, MoneyInput, Notice, fmtMoney, useAsync } from '../components/ui.tsx'
+import { api, info, type Account, type Role } from '../api.ts'
+import { Chip, ErrorBar, Field, MoneyInput, Notice, fmtDate, fmtMoney, useAsync } from '../components/ui.tsx'
 import type { MembershipType } from '../../shared/types'
 
 export default function Settings({ settings, onSaved }: {
@@ -10,6 +10,7 @@ export default function Settings({ settings, onSaved }: {
   const [clubName, setClubName] = useState(settings['club_name'] ?? '')
   const [operator, setOperator] = useState(settings['operator_name'] ?? '')
   const [termYear, setTermYear] = useState(settings['current_term_year'] ?? '')
+  const [fiscalMonth, setFiscalMonth] = useState(settings['fiscal_year_start_month'] ?? '1')
   const [keepRolling, setKeepRolling] = useState(settings['backup_keep_rolling'] ?? '5')
   const [keepMonthly, setKeepMonthly] = useState(settings['backup_keep_monthly'] ?? '12')
   const [busy, setBusy] = useState(false)
@@ -48,6 +49,7 @@ export default function Settings({ settings, onSaved }: {
         club_name: clubName,
         operator_name: operator,
         current_term_year: termYear,
+        fiscal_year_start_month: fiscalMonth,
         backup_keep_rolling: keepRolling,
         backup_keep_monthly: keepMonthly,
         ledger_dues_income_account: duesAccount,
@@ -95,7 +97,30 @@ export default function Settings({ settings, onSaved }: {
                hint="Shown against every change in the activity log. Change it when someone else takes over.">
           <input value={operator} onChange={(e) => { setOperator(e.target.value); setSaved(false) }} />
         </Field>
+
+        <Field label="Financial year starts in"
+               hint="Not every club runs on the calendar. Reports and year-to-date figures follow this.">
+          <select value={fiscalMonth}
+                  onChange={(e) => { setFiscalMonth(e.target.value); setSaved(false) }}
+                  style={{ maxWidth: 260 }}>
+            {['January', 'February', 'March', 'April', 'May', 'June', 'July',
+              'August', 'September', 'October', 'November', 'December']
+              .map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+          </select>
+        </Field>
+        {fiscalMonth !== '1' && (
+          <p className="hint" style={{ marginTop: -6 }}>
+            A year is named after the calendar year it starts in -- so "2026" runs from{' '}
+            {['', 'January', 'February', 'March', 'April', 'May', 'June', 'July',
+              'August', 'September', 'October', 'November', 'December'][Number(fiscalMonth)]} 2026
+            to the month before it in 2027.
+          </p>
+        )}
       </div>
+
+      <People />
+
+      <OpeningBalances />
 
 
       <div className="card">
@@ -108,12 +133,12 @@ export default function Settings({ settings, onSaved }: {
         <div className="row">
           <div style={{
             width: 108, height: 108, display: 'grid', placeItems: 'center',
-            background: 'var(--green-dark)', borderRadius: 'var(--radius)', padding: 10
+            background: 'var(--brand-dark)', borderRadius: 'var(--radius)', padding: 10
           }}>
             {branding.data?.dataUrl
               ? <img src={branding.data.dataUrl} alt="Club logo"
                      style={{ maxWidth: '100%', maxHeight: '100%' }} />
-              : <span className="small" style={{ color: '#9db3a4' }}>No logo</span>}
+              : <span className="small" style={{ color: '#8aa0bb' }}>No logo</span>}
           </div>
           <div>
             <button onClick={() => void pickLogo()}>Choose an image...</button>{' '}
@@ -354,5 +379,225 @@ function AccountPicker({ accounts, kinds, value, onChange }: {
       <option value="">-- not set --</option>
       {pool.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
     </select>
+  )
+}
+
+/**
+ * What was in each account on the day the club started using this app. The
+ * other side is posted to Opening Balance Equity, so the books balance from
+ * day one without the treasurer needing to know why.
+ */
+function OpeningBalances() {
+  const data = useAsync(() => api.openingBalances(), [])
+  const [asOf, setAsOf] = useState('')
+  const [edits, setEdits] = useState<Record<number, number>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState(false)
+
+  const rows = data.data?.accounts ?? []
+  const date = asOf || data.data?.asOf || `${new Date().getFullYear()}-01-01`
+  const valueOf = (id: number, posted: number): number => edits[id] ?? posted
+  const total = rows.reduce((a, r) => a + valueOf(r.account_id, r.cents), 0)
+  const dirty = Object.keys(edits).length > 0 || (asOf !== '' && asOf !== data.data?.asOf)
+
+  const save = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.saveOpeningBalances(date,
+        rows.map((r) => ({ account_id: r.account_id, cents: valueOf(r.account_id, r.cents) })))
+      setEdits({})
+      setDone(true)
+      data.reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card">
+      <h2>Starting balances</h2>
+      <p className="muted small">
+        What was actually in each account on the day the club started using Club Manager. Enter
+        them once and the books balance from there. You can come back and correct these at any
+        time -- it revises the same entry rather than adding another.
+      </p>
+
+      <ErrorBar error={error} />
+      {done && !dirty && (
+        <Notice kind="ok" title="Saved">
+          Recorded as of {fmtDate(date)}. They show as the first line of each register.
+        </Notice>
+      )}
+
+      <Field label="As at" hint="Usually the first day of the club's financial year.">
+        <input type="date" value={date} style={{ maxWidth: 200 }}
+               onChange={(e) => { setAsOf(e.target.value); setDone(false) }} />
+      </Field>
+
+      {rows.length === 0 ? (
+        <p className="muted">
+          No bank accounts yet. Add one under Accounts and tick "This is a bank or cash account".
+        </p>
+      ) : (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th>Account</th>
+                <th className="num" style={{ width: 160 }}>Balance on that day</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.account_id}>
+                  <td><span className="muted mono small">{r.code}</span>&nbsp; {r.name}</td>
+                  <td className="num">
+                    <MoneyInput cents={valueOf(r.account_id, r.cents)}
+                                onChange={(c) => {
+                                  setEdits((p) => ({ ...p, [r.account_id]: c }))
+                                  setDone(false)
+                                }} />
+                  </td>
+                </tr>
+              ))}
+              <tr style={{ borderTop: '2px solid var(--line)' }}>
+                <td><strong>Total</strong></td>
+                <td className="num"><strong>{fmtMoney(total)}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="btn-primary" disabled={busy || !dirty} onClick={() => void save()}>
+              {busy ? 'Saving...' : 'Save starting balances'}
+            </button>
+            {dirty && <span className="small muted">Not saved yet.</span>}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** Who can use the app, and what each of them is allowed to do. */
+function People() {
+  const users = useAsync(() => api.users(true), [])
+  const [name, setName] = useState('')
+  const [role, setRole] = useState<Role>('volunteer')
+  const [pin, setPin] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [pinFor, setPinFor] = useState<number | null>(null)
+  const [newPin, setNewPin] = useState('')
+
+  const ROLES: Role[] = ['treasurer', 'officer', 'volunteer']
+  const LABEL: Record<Role, string> = {
+    treasurer: 'Treasurer - everything, including the books and setup',
+    officer: 'Officer - members, hours and taking payments',
+    volunteer: 'Volunteer - hours and taking payments'
+  }
+
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true); setError(null)
+    try { await fn(); users.reload() }
+    catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div className="card">
+      <h2>People</h2>
+      <p className="muted small">
+        Everyone who uses the app signs in with their own PIN, so the activity log records who
+        actually did something. A PIN keeps a helper out of the books; it does not encrypt
+        anything, so the laptop itself is still what protects the club's records.
+      </p>
+
+      <ErrorBar error={error} />
+
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th style={{ width: 300 }}>Can do</th>
+            <th style={{ width: 190 }} />
+          </tr>
+        </thead>
+        <tbody>
+          {(users.data ?? []).map((u) => (
+            <tr key={u.id}>
+              <td>
+                <strong>{u.name}</strong>
+                {u.active === 0 && <> <Chip kind="mute">switched off</Chip></>}
+                {!u.hasPin && <> <Chip kind="warn">no PIN yet</Chip></>}
+              </td>
+              <td>
+                <select value={u.role} disabled={busy}
+                        onChange={(e) => void run(() => api.updateUser(u.id, { role: e.target.value }))}>
+                  {ROLES.map((r) => <option key={r} value={r}>{LABEL[r]}</option>)}
+                </select>
+              </td>
+              <td>
+                <div className="row">
+                  <button className="btn-sm" disabled={busy}
+                          onClick={() => { setPinFor(pinFor === u.id ? null : u.id); setNewPin('') }}>
+                    {u.hasPin ? 'Reset PIN' : 'Set PIN'}
+                  </button>
+                  <button className="btn-sm" disabled={busy}
+                          onClick={() => void run(() => api.updateUser(u.id, { active: u.active === 1 ? 0 : 1 }))}>
+                    {u.active === 1 ? 'Switch off' : 'Switch on'}
+                  </button>
+                </div>
+                {pinFor === u.id && (
+                  <div className="row" style={{ marginTop: 6 }}>
+                    <input type="password" inputMode="numeric" maxLength={8} placeholder="New PIN"
+                           value={newPin} style={{ width: 110 }}
+                           onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ''))} />
+                    <button className="btn-sm btn-primary"
+                            disabled={!/^\d{4,8}$/.test(newPin) || busy}
+                            onClick={() => void run(async () => {
+                              await api.setUserPin(u.id, newPin)
+                              setPinFor(null); setNewPin('')
+                            })}>
+                      Save
+                    </button>
+                  </div>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div className="row" style={{ marginTop: 14, alignItems: 'flex-end' }}>
+        <div style={{ flex: 1, minWidth: 160 }}>
+          <label>Add someone</label>
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Their name" />
+        </div>
+        <div style={{ width: 230 }}>
+          <label>Can do</label>
+          <select value={role} onChange={(e) => setRole(e.target.value as Role)}>
+            {ROLES.map((r) => <option key={r} value={r}>{LABEL[r]}</option>)}
+          </select>
+        </div>
+        <div style={{ width: 120 }}>
+          <label>PIN</label>
+          <input type="password" inputMode="numeric" maxLength={8} value={pin}
+                 onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="4-8 digits" />
+        </div>
+        <button className="btn-primary"
+                disabled={!name.trim() || !/^\d{4,8}$/.test(pin) || busy}
+                onClick={() => void run(async () => {
+                  await api.createUser({ name: name.trim(), role, pin })
+                  setName(''); setPin('')
+                })}>
+          Add
+        </button>
+      </div>
+    </div>
   )
 }

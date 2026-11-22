@@ -52,6 +52,35 @@ export interface Statement {
   }
 }
 
+/**
+ * The first day of the financial year containing `date`.
+ *
+ * With a start month of 4, a date in March 2027 belongs to the year that began
+ * in April 2026. Getting this wrong silently reports a club's year-to-date
+ * figures against the wrong twelve months, which is the kind of error nobody
+ * notices until an audit.
+ */
+export function fiscalYearStart(date: string, startMonth = 1): string {
+  const m = Math.min(12, Math.max(1, Math.round(startMonth)))
+  const year = Number(date.slice(0, 4))
+  const month = Number(date.slice(5, 7))
+  const startYear = month >= m ? year : year - 1
+  return `${startYear}-${String(m).padStart(2, '0')}-01`
+}
+
+/** The last day of the financial year that began on `start`. */
+export function fiscalYearEnd(start: string): string {
+  const d = new Date(`${start}T00:00:00Z`)
+  d.setUTCFullYear(d.getUTCFullYear() + 1)
+  d.setUTCDate(d.getUTCDate() - 1)
+  return d.toISOString().slice(0, 10)
+}
+
+/** The label a club uses for that year -- the calendar year it starts in. */
+export function fiscalYearLabel(start: string): string {
+  return start.slice(0, 4)
+}
+
 const dayBefore = (iso: string): string => {
   const d = new Date(`${iso}T00:00:00Z`)
   d.setUTCDate(d.getUTCDate() - 1)
@@ -144,8 +173,10 @@ function buildSection(
   return { title, lines: keep.length > 0 ? keep : [], total }
 }
 
-export function buildStatement(db: DB, from: string, to: string): Statement {
-  const yearStart = `${to.slice(0, 4)}-01-01`
+export function buildStatement(
+  db: DB, from: string, to: string, fiscalStartMonth = 1
+): Statement {
+  const yearStart = fiscalYearStart(to, fiscalStartMonth)
 
   const accounts = listAccounts(db, { includeInactive: true })
   const byParent = forest(accounts)

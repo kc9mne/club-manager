@@ -204,7 +204,7 @@ export default function ImportWizard({ onDone }: { onDone: () => void }) {
             <div className="row" style={{ marginTop: 16 }}>
               <button onClick={() => { setStep(0); setPlan(null) }}>Choose a different file</button>
               <div className="spacer" />
-              <button className="btn-gold" disabled={busy || plan.summary.willCreate === 0}
+              <button className="btn-accent" disabled={busy || plan.summary.willCreate === 0}
                       onClick={() => void apply()}>
                 {busy ? 'Importing...' : `Import ${plan.summary.willCreate} member${plan.summary.willCreate === 1 ? '' : 's'}`}
               </button>
