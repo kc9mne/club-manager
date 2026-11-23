@@ -1,4 +1,5 @@
-import React, { useEffect, useState, type ReactNode } from 'react'
+import React, { useEffect, useRef, useState, type ReactNode } from 'react'
+import { centsFromText, centsToText } from '../../shared/money.ts'
 
 export function Notice({ kind = 'info', title, children }: {
   kind?: 'info' | 'warn' | 'bad' | 'ok'
@@ -67,26 +68,41 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
   )
 }
 
-/** Dollars in the box, integer cents in the database. */
+/**
+ * Dollars in the box, integer cents in the database.
+ *
+ * The box is only reformatted to two decimals when nobody is typing in it.
+ * Reformatting on every keystroke made the field almost unusable: typing
+ * 13726.43 meant each digit was read, rounded to two decimals, and written
+ * back under the caret, so the points piled up and the figure came out as
+ * nonsense. Pasting worked, because the whole value arrived in one go.
+ */
 export function MoneyInput({ cents, onChange, id }: {
   cents: number
   onChange: (cents: number) => void
   id?: string
 }) {
-  const [text, setText] = useState((cents / 100).toFixed(2))
-  useEffect(() => { setText((cents / 100).toFixed(2)) }, [cents])
+  const [text, setText] = useState(() => centsToText(cents))
+  const typing = useRef(false)
+
+  useEffect(() => {
+    if (typing.current) return
+    setText(centsToText(cents))
+  }, [cents])
 
   return (
     <input
       id={id}
       inputMode="decimal"
       value={text}
+      // The box holds "0.00" to start with, so selecting it means a figure can
+      // just be typed. Clicking again puts the caret where it was clicked.
+      onFocus={(e) => { typing.current = true; e.target.select() }}
       onChange={(e) => {
         setText(e.target.value)
-        const n = Number.parseFloat(e.target.value.replace(/[^0-9.]/g, ''))
-        onChange(Number.isFinite(n) ? Math.round(n * 100) : 0)
+        onChange(centsFromText(e.target.value) ?? 0)
       }}
-      onBlur={() => setText((cents / 100).toFixed(2))}
+      onBlur={() => { typing.current = false; setText(centsToText(cents)) }}
     />
   )
 }
