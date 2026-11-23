@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { api, type Account, type FinancialPlan, type WorkbookReading } from '../api.ts'
 import { Chip, ErrorBar, Field, Notice, fmtMoney, useAsync } from '../components/ui.tsx'
+import { categoryKey } from '../../shared/types.ts'
 
 const STEPS = ['Choose the spreadsheet', 'Match the columns', 'Check and import'] as const
 
@@ -10,19 +11,29 @@ export default function ImportBooks() {
   const [mapping, setMapping] = useState<Record<string, number>>({})
   const [bank, setBank] = useState<number | ''>('')
   const [plan, setPlan] = useState<FinancialPlan | null>(null)
-  const [done, setDone] = useState<{ posted: number; alreadyImported: number } | null>(null)
+  const [done, setDone] =
+    useState<{ posted: number; updated: number; alreadyImported: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const accounts = useAsync(() => api.accounts(), [])
   const banks = useMemo(() => (accounts.data ?? []).filter((a) => a.is_bank === 1), [accounts.data])
 
-  /** Every category column across the registers, with the register it came from. */
+  /**
+   * Every category column, once per register it appears in.
+   *
+   * Not deduplicated by name alone: "Ammunition" is both something the club
+   * sells and something it buys, and the two belong to different accounts.
+   * Collapsing them into one row sent one register's money to the other's
+   * account, which left income negative while the net stayed right.
+   */
   const headers = useMemo(() => {
     const out: Array<{ header: string; kind: 'income' | 'expense' }> = []
     for (const l of book?.layouts ?? []) {
       for (const c of l.categories) {
-        if (!out.some((h) => h.header === c.header)) out.push({ header: c.header, kind: l.kind })
+        if (!out.some((h) => h.header === c.header && h.kind === l.kind)) {
+          out.push({ header: c.header, kind: l.kind })
+        }
       }
     }
     return out
@@ -40,7 +51,9 @@ export default function ImportBooks() {
       const cats: Array<{ header: string; kind: string }> = []
       for (const l of reading.layouts) {
         for (const c of l.categories) {
-          if (!cats.some((x) => x.header === c.header)) cats.push({ header: c.header, kind: l.kind })
+          if (!cats.some((x) => x.header === c.header && x.kind === l.kind)) {
+            cats.push({ header: c.header, kind: l.kind })
+          }
         }
       }
       setMapping(await api.guessFinancialMapping(cats))
@@ -80,7 +93,7 @@ export default function ImportBooks() {
     }
   }
 
-  const unmatched = headers.filter((h) => mapping[h.header] === undefined)
+  const unmatched = headers.filter((h) => mapping[categoryKey(h.kind, h.header)] === undefined)
   const problems = (plan?.entries ?? []).filter((e) => e.issues.length > 0)
 
   return (
@@ -171,23 +184,27 @@ export default function ImportBooks() {
             </p>
             {unmatched.length > 0 && (
               <Notice kind="warn" title={`${unmatched.length} still to match`}>
-                {unmatched.map((h) => h.header).join(', ')}
+                {unmatched.map((h) => `${h.header} (${h.kind})`).join(', ')}
               </Notice>
             )}
 
             <div className="grid grid-2">
-              {headers.map((h) => (
-                <Field key={h.header} label={h.header}
-                       hint={h.kind === 'income' ? 'from the income register' : 'from the expenses register'}>
-                  <AccountPick accounts={accounts.data ?? []} kind={h.kind}
-                               value={mapping[h.header]}
-                               onChange={(id) => setMapping((m) => {
-                                 const next = { ...m }
-                                 if (id === '') delete next[h.header]; else next[h.header] = id
-                                 return next
-                               })} />
-                </Field>
-              ))}
+              {headers.map((h) => {
+                const key = categoryKey(h.kind, h.header)
+                return (
+                  <Field key={key} label={h.header}
+                         hint={h.kind === 'income' ? 'from the income register'
+                                                   : 'from the expenses register'}>
+                    <AccountPick accounts={accounts.data ?? []} kind={h.kind}
+                                 value={mapping[key]}
+                                 onChange={(id) => setMapping((m) => {
+                                   const next = { ...m }
+                                   if (id === '') delete next[key]; else next[key] = id
+                                   return next
+                                 })} />
+                  </Field>
+                )
+              })}
             </div>
 
             <div className="row" style={{ marginTop: 14 }}>
@@ -209,6 +226,9 @@ export default function ImportBooks() {
             <div className="stat">
               <span className="k">Will be brought in</span>
               <span className="n">{plan.summary.willPost}</span>
+              {plan.summary.willUpdate > 0 && (
+                <span className="sub">plus {plan.summary.willUpdate} to update</span>
+              )}
               <span className="sub">
                 {plan.summary.years.length > 0 ? plan.summary.years.join(', ') : 'no years'}
               </span>
@@ -222,6 +242,13 @@ export default function ImportBooks() {
               <span className="n">{fmtMoney(plan.summary.expenseCents)}</span>
             </div>
           </div>
+
+          {plan.summary.willUpdate > 0 && (
+            <Notice kind="warn" title={`${plan.summary.willUpdate} rows have changed since they were imported`}>
+              The spreadsheet now says something different for these. Importing replaces each
+              entry with what the row says now; the old figures stay in the activity log.
+            </Notice>
+          )}
 
           {plan.summary.alreadyImported > 0 && (
             <Notice kind="info" title={`${plan.summary.alreadyImported} already brought in before`}>
@@ -254,6 +281,7 @@ export default function ImportBooks() {
                         <td className="mono small">{e.sheet} row {e.excelRow}</td>
                         <td>
                           {e.action === 'post' ? <Chip kind="warn">import</Chip>
+                            : e.action === 'changed' ? <Chip kind="warn">update</Chip>
                             : e.action === 'already' ? <Chip kind="mute">already in</Chip>
                             : <Chip kind="bad">skip</Chip>}
                         </td>
@@ -269,9 +297,13 @@ export default function ImportBooks() {
           <div className="row" style={{ marginTop: 16 }}>
             <button onClick={() => setStep(1)}>Back to the columns</button>
             <div className="spacer" />
-            <button className="btn-accent" disabled={busy || plan.summary.willPost === 0}
+            <button className="btn-accent"
+                    disabled={busy || (plan.summary.willPost + plan.summary.willUpdate) === 0}
                     onClick={() => void apply()}>
-              {busy ? 'Importing...' : `Import ${plan.summary.willPost} transactions`}
+              {busy ? 'Importing...'
+                : plan.summary.willUpdate > 0
+                  ? `Import ${plan.summary.willPost} and update ${plan.summary.willUpdate}`
+                  : `Import ${plan.summary.willPost} transactions`}
             </button>
           </div>
         </div>
@@ -281,6 +313,7 @@ export default function ImportBooks() {
         <div className="card">
           <Notice kind="ok" title="Import finished">
             {done.posted} transaction{done.posted === 1 ? '' : 's'} brought in.
+            {done.updated > 0 && ` ${done.updated} changed since last time and ${done.updated === 1 ? 'was' : 'were'} replaced.`}
             {done.alreadyImported > 0 && ` ${done.alreadyImported} were already here and were left alone.`}
           </Notice>
           <p className="muted small">

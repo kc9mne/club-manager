@@ -1,5 +1,6 @@
 import type { DB } from './db/connection.ts'
 import * as L from './ledger.ts'
+import { categoryKey } from '../shared/types.ts'
 
 /**
  * Brings a club's existing bookkeeping spreadsheet into the ledger.
@@ -261,7 +262,18 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
 }
 
 // ------------------------------------------------------------------ planning
+/**
+ * Which account each category column posts to, keyed by register *and* column.
+ *
+ * Keyed by the column name alone, a word that appears in both registers --
+ * "Ammunition" is both something the club sells and something it buys, and so
+ * is "Reimbursable" -- would collide, and one register's rows would quietly
+ * post to the other's account. That left income negative and expenses short by
+ * the same amount, with the net correct, so nothing looked wrong.
+ */
 export type CategoryMapping = Record<string, number>
+
+export { categoryKey } from '../shared/types.ts'
 
 export interface PlannedEntry {
   sheet: string
@@ -271,10 +283,12 @@ export interface PlannedEntry {
   reference: string | null
   amountCents: number
   kind: SheetKind
-  action: 'post' | 'skip' | 'already'
+  action: 'post' | 'skip' | 'already' | 'changed'
   issues: string[]
   lines: Array<{ account_id: number; debit_cents?: number; credit_cents?: number }>
   sourceId: number
+  /** What the spreadsheet row said, so a later import can spot an edit. */
+  fingerprint: string
   cleared: boolean
 }
 
@@ -285,12 +299,28 @@ export interface FinancialPlan {
   summary: {
     total: number
     willPost: number
+    willUpdate: number
     alreadyImported: number
     skipped: number
     incomeCents: number
     expenseCents: number
     years: number[]
   }
+}
+
+/**
+ * What the row actually said, so a re-import can tell an edited row from an
+ * untouched one. The source id only identifies *which* row it is; without
+ * this, correcting a figure in the spreadsheet and importing again left the
+ * old entry sitting there unchanged and unmentioned.
+ */
+export function fingerprintOf(row: ParsedRow): string {
+  const splits = row.splits
+    .map((s) => `${s.header}=${s.cents}`)
+    .sort()
+    .join(';')
+  return [row.date, row.kind, row.statedCents, row.payee ?? '', row.reference ?? '',
+    row.note ?? '', row.cleared ? 'c' : '', splits].join('|')
 }
 
 /**
@@ -329,7 +359,7 @@ export function guessMapping(
       const score = overlap / Math.max(ht.length, at.length)
       if (!best || score > best.score) best = { id: a.id, score }
     }
-    if (best && best.score >= 0.34) out[header] = best.id
+    if (best && best.score >= 0.34) out[categoryKey(kind, header)] = best.id
   }
   return out
 }
@@ -337,11 +367,12 @@ export function guessMapping(
 export function planFinancialImport(
   db: DB, rows: ParsedRow[], mapping: CategoryMapping, bankAccountId: number
 ): FinancialPlan {
-  const existing = new Set(
+  const existing = new Map(
     (db.prepare(
-      `SELECT source_id FROM journal_entry
+      `SELECT source_id, source_fingerprint FROM journal_entry
         WHERE source = 'import' AND source_id IS NOT NULL AND deleted_at IS NULL`
-    ).all() as Array<{ source_id: number }>).map((r) => r.source_id)
+    ).all() as Array<{ source_id: number; source_fingerprint: string | null }>)
+      .map((r) => [r.source_id, r.source_fingerprint])
   )
 
   const unmapped = new Set<string>()
@@ -359,7 +390,7 @@ export function planFinancialImport(
       blocking = true
     }
     for (const s of row.splits) {
-      if (mapping[s.header] === undefined) {
+      if (mapping[categoryKey(row.kind, s.header)] === undefined) {
         unmapped.add(s.header)
         issues.push(`"${s.header}" is not matched to an account yet.`)
         blocking = true
@@ -382,14 +413,14 @@ export function planFinancialImport(
       if (row.kind === 'income') {
         lines.push({ account_id: bankAccountId, debit_cents: total })
         for (const s of row.splits) {
-          const id = mapping[s.header]!
+          const id = mapping[categoryKey('income', s.header)]!
           lines.push(s.cents >= 0
             ? { account_id: id, credit_cents: s.cents }
             : { account_id: id, debit_cents: -s.cents })
         }
       } else {
         for (const s of row.splits) {
-          const id = mapping[s.header]!
+          const id = mapping[categoryKey('expense', s.header)]!
           lines.push(s.cents >= 0
             ? { account_id: id, debit_cents: s.cents }
             : { account_id: id, credit_cents: -s.cents })
@@ -398,11 +429,23 @@ export function planFinancialImport(
       }
     }
 
-    const already = existing.has(sourceId)
-    if (already) issues.push('This row has been imported before and will be left alone.')
+    const fingerprint = fingerprintOf(row)
+    const seenBefore = existing.has(sourceId)
+    // A row imported before the fingerprint existed has none stored. Treat it
+    // as unchanged rather than rewriting every entry on the next import.
+    const storedPrint = existing.get(sourceId) ?? null
+    const edited = seenBefore && storedPrint !== null && storedPrint !== fingerprint
 
-    const action: PlannedEntry['action'] = already ? 'already' : blocking ? 'skip' : 'post'
-    if (action === 'post') {
+    if (edited) {
+      issues.push('This row has changed in the spreadsheet since it was imported. '
+        + 'Importing again will replace the entry with what the row says now.')
+    } else if (seenBefore) {
+      issues.push('This row has been imported before and will be left alone.')
+    }
+
+    const action: PlannedEntry['action'] =
+      blocking ? 'skip' : edited ? 'changed' : seenBefore ? 'already' : 'post'
+    if (action === 'post' || action === 'changed') {
       years.add(Number(row.date.slice(0, 4)))
       if (row.kind === 'income') incomeCents += total; else expenseCents += total
     }
@@ -419,6 +462,7 @@ export function planFinancialImport(
       issues,
       lines,
       sourceId,
+      fingerprint,
       cleared: row.cleared
     }
   })
@@ -430,6 +474,7 @@ export function planFinancialImport(
     summary: {
       total: entries.length,
       willPost: entries.filter((e) => e.action === 'post').length,
+      willUpdate: entries.filter((e) => e.action === 'changed').length,
       alreadyImported: entries.filter((e) => e.action === 'already').length,
       skipped: entries.filter((e) => e.action === 'skip').length,
       incomeCents,
@@ -441,6 +486,8 @@ export function planFinancialImport(
 
 export interface FinancialImportResult {
   posted: number
+  /** Entries replaced because the spreadsheet row had changed. */
+  updated: number
   skipped: number
   alreadyImported: number
 }
@@ -448,10 +495,26 @@ export interface FinancialImportResult {
 /** All of it lands or none of it does. */
 export function applyFinancialImport(db: DB, plan: FinancialPlan): FinancialImportResult {
   let posted = 0
+  let updated = 0
+
+  const live = db.prepare(
+    `SELECT id, source_id FROM journal_entry
+      WHERE source = 'import' AND source_id IS NOT NULL AND deleted_at IS NULL`
+  ).all() as Array<{ id: number; source_id: number }>
+  const entryBySource = new Map(live.map((r) => [r.source_id, r.id]))
 
   const run = db.transaction(() => {
     for (const e of plan.entries) {
-      if (e.action !== 'post') continue
+      if (e.action !== 'post' && e.action !== 'changed') continue
+
+      if (e.action === 'changed') {
+        // Void rather than edit in place: the old figures stay in the ledger's
+        // own history and in the audit trail, which is what a book of record
+        // owes anyone asking later why a number moved.
+        const old = entryBySource.get(e.sourceId)
+        if (old !== undefined) L.voidEntry(db, old)
+      }
+
       const id = L.postEntry(db, {
         entry_date: e.date,
         memo: e.description,
@@ -461,19 +524,23 @@ export function applyFinancialImport(db: DB, plan: FinancialPlan): FinancialImpo
         source_id: e.sourceId,
         lines: e.lines
       })
+      db.prepare('UPDATE journal_entry SET source_fingerprint = ? WHERE id = ?')
+        .run(e.fingerprint, id)
+
       if (e.cleared) {
         db.prepare(
           `UPDATE journal_line SET cleared_on = ?
             WHERE entry_id = ? AND account_id = ?`
         ).run(e.date, id, plan.bankAccountId)
       }
-      posted++
+      if (e.action === 'changed') updated++; else posted++
     }
   })
 
   run()
   return {
     posted,
+    updated,
     skipped: plan.summary.skipped,
     alreadyImported: plan.summary.alreadyImported
   }

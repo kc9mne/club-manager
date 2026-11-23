@@ -100,3 +100,14 @@ export interface AuditEntry {
 
 export const money = (cents: number | null | undefined): string =>
   cents == null ? '--' : (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+
+/**
+ * The key a spreadsheet category column is mapped to an account under.
+ *
+ * Both sides of the import wizard build this, so it lives here rather than
+ * being spelled out twice: a mismatch between them would silently leave every
+ * column looking unmatched.
+ */
+export function categoryKey(kind: 'income' | 'expense', header: string): string {
+  return `${kind}:${header}`
+}

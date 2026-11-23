@@ -227,7 +227,8 @@ export interface FinancialPlan {
   entries: PlannedFinancialEntry[]
   unmappedHeaders: string[]
   summary: {
-    total: number; willPost: number; alreadyImported: number; skipped: number
+    total: number; willPost: number; willUpdate: number
+    alreadyImported: number; skipped: number
     incomeCents: number; expenseCents: number; years: number[]
   }
 }
@@ -383,7 +384,7 @@ export const api = {
     call<FinancialPlan>('POST', '/import/financials/plan',
       { rows, mapping, bank_account_id: bank }),
   applyFinancialImport: (rows: ParsedFinancialRow[], mapping: Record<string, number>, bank: number) =>
-    call<{ posted: number; skipped: number; alreadyImported: number }>(
+    call<{ posted: number; updated: number; skipped: number; alreadyImported: number }>(
       'POST', '/import/financials/apply', { rows, mapping, bank_account_id: bank }),
 
   logo: () => call<{ dataUrl: string | null }>('GET', '/branding/logo')

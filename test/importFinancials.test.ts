@@ -28,6 +28,22 @@ function withDb<T>(fn: (db: DB) => T): T {
 const d = (iso: string): Date => new Date(`${iso}T00:00:00Z`)
 
 /**
+ * A mapping keyed the way the importer wants it: by register *and* column.
+ * "Ammunition" is on both registers and the two are different accounts --
+ * 441 is ammunition bought, 331 is ammunition sold.
+ */
+const mapOf = (
+  expense: Record<string, number> = {},
+  income: Record<string, number> = {}
+): F.CategoryMapping => {
+  const out: F.CategoryMapping = {}
+  for (const [h, id] of Object.entries(expense)) out[F.categoryKey('expense', h)] = id
+  for (const [h, id] of Object.entries(income)) out[F.categoryKey('income', h)] = id
+  return out
+}
+
+
+/**
  * The club's real expense register: headings on row 1, a tick column with no
  * heading, a category per column, a check figure on the end, and monthly
  * total rows mixed in among the transactions.
@@ -145,11 +161,18 @@ test('column headings are matched to accounts of the right kind', () => {
       { header: 'Ammunition', kind: 'income' }
     ], accounts)
 
-    // the same word maps to a different account depending on the register
-    const expenseAmmo = accounts.find((a) => a.id === 441)!
-    assert.equal(expenseAmmo.type, 'expense')
-    assert.ok(mapping['Insurance'])
-    assert.equal(accounts.find((a) => a.id === mapping['Insurance'])!.type, 'expense')
+    // The same word maps to a different account depending on the register --
+    // and the key has to keep them apart, or one overwrites the other.
+    const sold = mapping[F.categoryKey('income', 'Ammunition')]
+    const bought = mapping[F.categoryKey('expense', 'Ammunition')]
+    assert.ok(sold && bought)
+    assert.notEqual(sold, bought)
+    assert.equal(accounts.find((a) => a.id === sold)!.type, 'revenue')
+    assert.equal(accounts.find((a) => a.id === bought)!.type, 'expense')
+
+    const insurance = mapping[F.categoryKey('expense', 'Insurance')]
+    assert.ok(insurance)
+    assert.equal(accounts.find((a) => a.id === insurance)!.type, 'expense')
   })
 })
 
@@ -157,7 +180,7 @@ test('column headings are matched to accounts of the right kind', () => {
 test('planning writes nothing and reports what would happen', () => {
   withDb((db) => {
     const { rows } = F.readWorkbook([expenseSheet])
-    const mapping = { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 }
+    const mapping = mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 })
     const plan = F.planFinancialImport(db, rows, mapping, BANK)
 
     assert.equal(plan.summary.total, 3)
@@ -171,7 +194,7 @@ test('planning writes nothing and reports what would happen', () => {
 test('an unmatched column blocks only its own rows, and says which column', () => {
   withDb((db) => {
     const { rows } = F.readWorkbook([expenseSheet])
-    const plan = F.planFinancialImport(db, rows, { Ammunition: 441 }, BANK)
+    const plan = F.planFinancialImport(db, rows, mapOf({ Ammunition: 441 }), BANK)
 
     assert.deepEqual(plan.unmappedHeaders, ['Accounting', 'Insurance'])
     assert.equal(plan.summary.willPost, 1)
@@ -190,7 +213,7 @@ test('a row whose categories do not add up to the stated amount is refused', () 
       ]
     }
     const { rows } = F.readWorkbook([broken])
-    const plan = F.planFinancialImport(db, rows, { Ammunition: 441 }, BANK)
+    const plan = F.planFinancialImport(db, rows, mapOf({ Ammunition: 441 }), BANK)
     assert.equal(plan.summary.willPost, 0)
     assert.match(plan.entries[0]!.issues[0]!, /add up to \$90\.00 but the row says \$100\.00/)
   })
@@ -200,11 +223,10 @@ test('a row whose categories do not add up to the stated amount is refused', () 
 test('an import posts balanced entries and leaves the books balanced', () => {
   withDb((db) => {
     const { rows } = F.readWorkbook([expenseSheet, incomeSheet])
-    const mapping = {
-      Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442,
-      Single: 301, Family: 302, 'Member Fees': 311
-    }
-    // "Ammunition" appears on both registers; the income one needs its own account
+    // "Ammunition" is on both registers and the two are different accounts.
+    const mapping = mapOf(
+      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+      { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 })
     const plan = F.planFinancialImport(db, rows, { ...mapping }, BANK)
     const blocked = plan.entries.filter((e) => e.action === 'skip')
     assert.equal(blocked.length, 0, JSON.stringify(blocked.map((b) => b.issues)))
@@ -225,7 +247,7 @@ test('the tick in the spreadsheet becomes a cleared line', () => {
   withDb((db) => {
     const { rows } = F.readWorkbook([expenseSheet])
     const plan = F.planFinancialImport(db, rows,
-      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 }, BANK)
+      mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 }), BANK)
     F.applyFinancialImport(db, plan)
     assert.ok(L.register(db, BANK).every((r) => r.cleared_on !== null))
   })
@@ -233,7 +255,7 @@ test('the tick in the spreadsheet becomes a cleared line', () => {
 
 test('importing the same workbook twice brings in only what is new', () => {
   withDb((db) => {
-    const mapping = { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 }
+    const mapping = mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 })
 
     const first = F.planFinancialImport(db, F.readWorkbook([expenseSheet]).rows, mapping, BANK)
     assert.equal(F.applyFinancialImport(db, first).posted, 3)
@@ -268,10 +290,9 @@ test('a row id is stable for a sheet and row, and differs between them', () => {
 test('the imported year then shows up in the statement', () => {
   withDb((db) => {
     const { rows } = F.readWorkbook([expenseSheet, incomeSheet])
-    const plan = F.planFinancialImport(db, rows, {
-      Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442,
-      Single: 301, Family: 302, 'Member Fees': 311
-    }, BANK)
+    const plan = F.planFinancialImport(db, rows, mapOf(
+      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+      { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 }), BANK)
     F.applyFinancialImport(db, plan)
 
     const c = L.trialBalance(db)
@@ -371,4 +392,175 @@ test('a register with no total row is reported as unchecked, not as matching', (
   const { totals } = F.readWorkbook([expenseSheet])
   assert.equal(totals[0]?.statedCents, null)
   assert.ok(totals[0]!.readCents > 0)
+})
+
+// --------------------------------------------- several years, several files
+/** Each of her workbooks holds one year's registers. These are two of them. */
+const year2024: F.RawSheet = {
+  name: '2024 Expenses',
+  rows: [
+    ['Date 2024', 'Paid by', 'Payee', 'Amt Paid', '', 'Note:', 'Accounting', '', 'Check Figure'],
+    [d('2024-02-01'), '990', 'H & R Block', 25, '✓', '', 25, null, 25]
+  ]
+}
+const year2025: F.RawSheet = {
+  name: '2025 Expenses',
+  rows: [
+    ['Date 2025', 'Paid by', 'Payee', 'Amt Paid', '', 'Note:', 'Accounting', '', 'Check Figure'],
+    [d('2025-02-02'), '991', 'H & R Block', 40, '✓', '', 40, null, 40]
+  ]
+}
+
+test('two years in one workbook both come in', () => {
+  withDb((db) => {
+    const { rows } = F.readWorkbook([year2024, year2025])
+    const plan = F.planFinancialImport(db, rows, mapOf({ Accounting: 401 }), BANK)
+    assert.equal(plan.summary.willPost, 2)
+    assert.deepEqual(plan.summary.years, [2024, 2025])
+  })
+})
+
+test('two years in separate files do not collide', () => {
+  withDb((db) => {
+    // Both rows sit at row 2 of their own tab. The key is the tab name as well
+    // as the row, so the second file is not mistaken for a repeat of the first.
+    const mapping = mapOf({ Accounting: 401 })
+    const first = F.planFinancialImport(db, F.readWorkbook([year2024]).rows, mapping, BANK)
+    F.applyFinancialImport(db, first)
+
+    const second = F.planFinancialImport(db, F.readWorkbook([year2025]).rows, mapping, BANK)
+    assert.equal(second.summary.willPost, 1, 'the 2025 file must not look already-imported')
+    assert.equal(second.summary.alreadyImported, 0)
+
+    F.applyFinancialImport(db, second)
+    assert.equal(L.listEntries(db).length, 2)
+  })
+})
+
+test('importing the same file twice changes nothing the second time', () => {
+  withDb((db) => {
+    const mapping = mapOf({ Accounting: 401 })
+    const rows = F.readWorkbook([year2025]).rows
+    F.applyFinancialImport(db, F.planFinancialImport(db, rows, mapping, BANK))
+
+    const again = F.planFinancialImport(db, rows, mapping, BANK)
+    assert.equal(again.summary.willPost, 0)
+    assert.equal(again.summary.willUpdate, 0)
+    assert.equal(again.summary.alreadyImported, 1)
+
+    F.applyFinancialImport(db, again)
+    assert.equal(L.listEntries(db).length, 1, 'no duplicate')
+  })
+})
+
+// --------------------------------------------- a row edited after importing
+test('a figure corrected in the spreadsheet is noticed and replaces the entry', () => {
+  withDb((db) => {
+    const mapping = mapOf({ Accounting: 401 })
+    F.applyFinancialImport(db,
+      F.planFinancialImport(db, F.readWorkbook([year2025]).rows, mapping, BANK))
+
+    // She finds the cheque was $45, not $40, and fixes it in Excel.
+    const corrected: F.RawSheet = {
+      ...year2025,
+      rows: [year2025.rows[0]!,
+        [d('2025-02-02'), '991', 'H & R Block', 45, '✓', '', 45, null, 45]]
+    }
+    const plan = F.planFinancialImport(db, F.readWorkbook([corrected]).rows, mapping, BANK)
+    assert.equal(plan.summary.willUpdate, 1)
+    assert.equal(plan.summary.alreadyImported, 0)
+    assert.match(plan.entries[0]!.issues.join(' '), /changed in the spreadsheet/)
+
+    const result = F.applyFinancialImport(db, plan)
+    assert.equal(result.updated, 1)
+    assert.equal(result.posted, 0)
+
+    // One live entry, carrying the corrected figure.
+    const live = L.listEntries(db)
+    assert.equal(live.length, 1)
+    const entry = L.getEntry(db, live[0]!.id)!
+    assert.equal(entry.lines.reduce((a, l) => a + (l.debit_cents ?? 0), 0), 4500)
+  })
+})
+
+test('the superseded figures stay in the ledger history', () => {
+  withDb((db) => {
+    const mapping = mapOf({ Accounting: 401 })
+    F.applyFinancialImport(db,
+      F.planFinancialImport(db, F.readWorkbook([year2025]).rows, mapping, BANK))
+    const corrected: F.RawSheet = {
+      ...year2025,
+      rows: [year2025.rows[0]!,
+        [d('2025-02-02'), '991', 'H & R Block', 45, '✓', '', 45, null, 45]]
+    }
+    F.applyFinancialImport(db,
+      F.planFinancialImport(db, F.readWorkbook([corrected]).rows, mapping, BANK))
+
+    // Voided, not erased -- a book of record owes an answer to "why did this
+    // number move?", and the old entry is that answer.
+    const all = db.prepare(
+      "SELECT deleted_at FROM journal_entry WHERE source = 'import'"
+    ).all() as Array<{ deleted_at: string | null }>
+    assert.equal(all.length, 2)
+    assert.equal(all.filter((r) => r.deleted_at !== null).length, 1)
+  })
+})
+
+test('a re-import after the correction settles down again', () => {
+  withDb((db) => {
+    const mapping = mapOf({ Accounting: 401 })
+    const corrected: F.RawSheet = {
+      ...year2025,
+      rows: [year2025.rows[0]!,
+        [d('2025-02-02'), '991', 'H & R Block', 45, '✓', '', 45, null, 45]]
+    }
+    F.applyFinancialImport(db,
+      F.planFinancialImport(db, F.readWorkbook([year2025]).rows, mapping, BANK))
+    F.applyFinancialImport(db,
+      F.planFinancialImport(db, F.readWorkbook([corrected]).rows, mapping, BANK))
+
+    const third = F.planFinancialImport(db, F.readWorkbook([corrected]).rows, mapping, BANK)
+    assert.equal(third.summary.willUpdate, 0, 'nothing has changed since last time')
+    assert.equal(third.summary.alreadyImported, 1)
+  })
+})
+
+test('a row imported before fingerprints existed is left alone, not rewritten', () => {
+  withDb((db) => {
+    const mapping = mapOf({ Accounting: 401 })
+    const rows = F.readWorkbook([year2025]).rows
+    F.applyFinancialImport(db, F.planFinancialImport(db, rows, mapping, BANK))
+    // Simulate an entry from the older version of the app.
+    db.prepare("UPDATE journal_entry SET source_fingerprint = NULL WHERE source = 'import'").run()
+
+    const plan = F.planFinancialImport(db, rows, mapping, BANK)
+    assert.equal(plan.summary.willUpdate, 0)
+    assert.equal(plan.summary.alreadyImported, 1)
+  })
+})
+
+test('a column name on both registers does not send money to one account', () => {
+  withDb((db) => {
+    // The club sells ammunition and buys it, and her register has an
+    // "Ammunition" column on both tabs. Keyed by name alone, one mapping
+    // served both: the $369.97 purchase posted against the ammunition
+    // *income* account, so income read negative while expenses came up
+    // short by the same amount and the net stayed right -- the balance
+    // check passed and nothing looked wrong.
+    const { rows } = F.readWorkbook([expenseSheet, incomeSheet])
+    const plan = F.planFinancialImport(db, rows, mapOf(
+      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+      { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 }), BANK)
+    F.applyFinancialImport(db, plan)
+
+    const totalFor = (id: number): number => (db.prepare(
+      `SELECT COALESCE(SUM(jl.debit_cents - jl.credit_cents), 0) n
+         FROM journal_line jl
+         JOIN journal_entry je ON je.id = jl.entry_id AND je.deleted_at IS NULL
+        WHERE jl.account_id = ?`
+    ).get(id) as { n: number }).n
+
+    assert.equal(totalFor(441), 36997, 'ammunition bought is an expense')
+    assert.equal(totalFor(331), -3000, 'ammunition sold is income, on its own account')
+  })
 })
