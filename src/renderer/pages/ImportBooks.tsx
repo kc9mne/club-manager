@@ -226,7 +226,18 @@ export default function ImportBooks() {
             <div className="stat">
               <span className="k">Will be brought in</span>
               <span className="n">{plan.summary.willPost}</span>
-              {plan.summary.willUpdate > 0 && (
+              {plan.summary.willPost === 0 && plan.summary.willUpdate === 0
+            && plan.summary.alreadyImported > 0 && (
+            <Notice kind="warn" title="Nothing to do -- this file is already in">
+              Every row of {book?.layouts.map((l) => l.name).join(' and ') || 'this file'} is
+              already in the books, unchanged. If figures are still missing, they are in a
+              different file: these workbooks hold one year each, and the file name does not
+              always say which year is inside. Go back, choose the other spreadsheet, and check
+              the registers named on the first step.
+            </Notice>
+          )}
+
+          {plan.summary.willUpdate > 0 && (
                 <span className="sub">plus {plan.summary.willUpdate} to update</span>
               )}
               <span className="sub">
@@ -242,6 +253,17 @@ export default function ImportBooks() {
               <span className="n">{fmtMoney(plan.summary.expenseCents)}</span>
             </div>
           </div>
+
+          {plan.summary.willPost === 0 && plan.summary.willUpdate === 0
+            && plan.summary.alreadyImported > 0 && (
+            <Notice kind="warn" title="Nothing to do -- this file is already in">
+              Every row of {book?.layouts.map((l) => l.name).join(' and ') || 'this file'} is
+              already in the books, unchanged. If figures are still missing, they are in a
+              different file: these workbooks hold one year each, and the file name does not
+              always say which year is inside. Go back, choose the other spreadsheet, and check
+              the registers named on the first step.
+            </Notice>
+          )}
 
           {plan.summary.willUpdate > 0 && (
             <Notice kind="warn" title={`${plan.summary.willUpdate} rows have changed since they were imported`}>
