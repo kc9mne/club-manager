@@ -7,6 +7,8 @@ import { applyMigrations } from './db/migrate.ts'
 import { MIGRATIONS } from './db/migrations/index.ts'
 import { installAuditTriggers } from './db/audit.ts'
 import { startServer, type ServerHandle } from './server.ts'
+import { ensureRecoveryCode } from './auth.ts'
+import { writeRecoveryFile } from './recoveryFile.ts'
 import { createSnapshot } from './backup.ts'
 import * as repo from './repo.ts'
 import { readWorkbook, type RawSheet } from './importFinancials.ts'
@@ -65,6 +67,19 @@ function openAndPrepare(): DB {
   applyMigrations(handle, MIGRATIONS)
   installAuditTriggers(handle)
   setAuditActor(handle, repo.getSettings(handle)['operator_name'] ?? 'Club Officer')
+
+  // On the very first run -- and on the first run after updating from a version
+  // that had no recovery code -- put one on disk beside the records. Without it
+  // a sole treasurer who forgets their PIN has no way back into the books.
+  const fresh = ensureRecoveryCode(handle)
+  if (fresh) {
+    try {
+      console.log('[recovery] code written to ' + writeRecoveryFile(app.getPath('userData'), fresh))
+    } catch (e) {
+      // A read-only records folder must not stop the club opening its books.
+      console.error('[recovery] could not write the code file:', e)
+    }
+  }
   return handle
 }
 
@@ -178,7 +193,10 @@ function createWindow(): void {
 
 app.whenReady().then(async () => {
   db = openAndPrepare()
-  api = await startServer(db, TOKEN, 0, { brandingDir: brandingDir() })
+  api = await startServer(db, TOKEN, 0, {
+    brandingDir: brandingDir(),
+    dataDir: app.getPath('userData')
+  })
   console.log(`[api] http://127.0.0.1:${api.port}`)
 
   ipcMain.handle('bfm:config', () => ({

@@ -356,6 +356,17 @@ export const api = {
   createFirstUser: (name: string, pin: string) =>
     call<{ id: number }>('POST', '/auth/first-user', { name, pin }),
 
+  // --------------------------------------------------------- forgotten PIN
+  recoveryAvailable: () =>
+    call<{ exists: boolean; lockedUntil: string | null }>('GET', '/auth/recovery'),
+  recoverPin: (user_id: number, code: string, pin: string) =>
+    call<{ name: string }>('POST', '/auth/recover', { user_id, code, pin }),
+  recoveryState: () => call<{
+    exists: boolean; lockedUntil: string | null; createdAt: string | null; lastUsedAt: string | null
+  }>('GET', '/recovery'),
+  newRecoveryCode: () =>
+    call<{ code: string; path: string | null }>('POST', '/recovery/new', {}),
+
   users: (all = false) => call<Array<{
     id: number; name: string; role: Role; active: 0 | 1; hasPin: boolean; last_seen_at: string | null
   }>>('GET', `/users${all ? '?all=1' : ''}`),

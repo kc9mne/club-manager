@@ -12,6 +12,7 @@ import { syncDuesPosting } from './postings.ts'
 import * as fin from './importFinancials.ts'
 import * as auth from './auth.ts'
 import { setAuditActor } from './db/connection.ts'
+import { writeRecoveryFile } from './recoveryFile.ts'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 
@@ -34,6 +35,8 @@ const int = (v: unknown, fallback = 0): number => {
 export interface AppOptions {
   /** Where an uploaded club logo is stored; served back as a data URL. */
   brandingDir?: string
+  /** The club's records folder -- where the recovery code file is kept. */
+  dataDir?: string
 }
 
 export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express {
@@ -137,6 +140,44 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     const id = auth.createUser(db, String(req.body?.name ?? ''), 'treasurer', String(req.body?.pin ?? ''))
     ok(res, { id })
   })
+
+  // ------------------------------------------------------- forgotten PIN
+  /**
+   * Readable without signing in, by necessity: it is what the sign-in screen
+   * asks before offering a way back in. It says only whether a code exists and
+   * whether recovery is locked out -- never anything derived from the code.
+   */
+  app.get('/api/auth/recovery', (_req, res) => {
+    const state = auth.recoveryState(db)
+    ok(res, { exists: state.exists, lockedUntil: state.lockedUntil })
+  })
+
+  /**
+   * Sets a new PIN on proof of the recovery code. No session comes back: the
+   * new PIN still has to be typed on the sign-in screen, so a code read over
+   * the phone does not by itself put anyone inside the books.
+   */
+  app.post('/api/auth/recover', (req, res) => {
+    try {
+      // Named plainly in the audit trail -- a PIN reset that bypassed the
+      // treasurer is exactly the entry someone should be able to find later.
+      setAuditActor(db, 'recovery code')
+      const { name } = auth.redeemRecoveryCode(
+        db, int(req.body?.user_id), String(req.body?.code ?? ''), String(req.body?.pin ?? ''))
+      ok(res, { name })
+    } catch (e) {
+      res.status(401).json({ error: e instanceof Error ? e.message : 'Could not reset that PIN.' })
+    }
+  })
+
+  /** Replaces the code and rewrites the file. Shown once; never readable again. */
+  app.post('/api/recovery/new', requires('admin'), (_req, res) => {
+    const code = auth.regenerateRecoveryCode(db)
+    const path = opts.dataDir ? writeRecoveryFile(opts.dataDir, code) : null
+    ok(res, { code, path })
+  })
+
+  app.get('/api/recovery', requires('admin'), (_req, res) => ok(res, auth.recoveryState(db)))
 
   // ------------------------------------------------------------ user admin
   app.get('/api/users', requires('admin'), (req, res) =>

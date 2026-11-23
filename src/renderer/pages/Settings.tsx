@@ -119,6 +119,7 @@ export default function Settings({ settings, onSaved }: {
       </div>
 
       <People />
+      <RecoveryCode />
 
       <OpeningBalances />
 
@@ -598,6 +599,102 @@ function People() {
           Add
         </button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Making a new recovery code, and the honest account of what it is for.
+ *
+ * There is deliberately no "show me the current code": it is stored hashed, the
+ * same as a PIN, so the only thing that can be offered is a replacement. The
+ * copy on disk is the one to go and read.
+ */
+function RecoveryCode() {
+  const state = useAsync(() => api.recoveryState(), [])
+  const [fresh, setFresh] = useState<{ code: string; path: string | null } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const dataDir = info().dataDir
+
+  const make = async () => {
+    setBusy(true); setError(null)
+    try {
+      setFresh(await api.newRecoveryCode())
+      setConfirming(false)
+      state.reload()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card">
+      <h2>Recovery code</h2>
+      <p className="muted small">
+        If the treasurer forgets their PIN and nobody else can sign in, this code sets a new
+        one from the sign-in screen. It is kept in a file called{' '}
+        <span className="mono">recovery code.txt</span> in the club's records folder.
+        {dataDir && (
+          <>
+            {' '}
+            <button className="btn-link" onClick={() => void window.bfm.revealPath(dataDir)}>
+              Open that folder
+            </button>
+          </>
+        )}
+      </p>
+
+      <ErrorBar error={error} />
+
+      {state.data && !state.data.exists && (
+        <Notice kind="warn" title="No code yet">
+          Make one now, before it is needed.
+        </Notice>
+      )}
+
+      {state.data?.lastUsedAt && (
+        <Notice kind="info" title="This code has been used">
+          A PIN was reset with it on {fmtDate(state.data.lastUsedAt)}. If that was not the club,
+          make a new one.
+        </Notice>
+      )}
+
+      {fresh && (
+        <Notice kind="ok" title="This is the new code -- the old one no longer works">
+          <div className="mono" style={{ fontSize: 20, letterSpacing: '0.1em', margin: '8px 0' }}>
+            {fresh.code}
+          </div>
+          {fresh.path
+            ? <>Written to <span className="mono small">{fresh.path}</span>. Print a copy and keep
+                it with the club's papers, so losing this computer does not lose the code.</>
+            : <>Write it down now &mdash; it cannot be shown again.</>}
+        </Notice>
+      )}
+
+      <p className="muted small">
+        It is not what protects the records. The database is not encrypted, so whoever has this
+        computer already has the club's books &mdash; the code only gets the treasurer back into
+        the app. What it does keep out is someone at the keyboard during an event.
+      </p>
+
+      {confirming ? (
+        <Notice kind="warn" title="The code that is written down now stops working">
+          <div className="row" style={{ marginTop: 8 }}>
+            <button className="btn-accent" disabled={busy} onClick={() => void make()}>
+              {busy ? 'Making it...' : 'Yes, make a new code'}
+            </button>
+            <button onClick={() => setConfirming(false)}>Cancel</button>
+          </div>
+        </Notice>
+      ) : (
+        <button disabled={busy} onClick={() => (state.data?.exists ? setConfirming(true) : void make())}>
+          {state.data?.exists ? 'Make a new recovery code' : 'Make a recovery code'}
+        </button>
+      )}
     </div>
   )
 }

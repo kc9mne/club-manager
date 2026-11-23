@@ -202,3 +202,177 @@ test('a fresh database has nobody in it', () => {
     assert.deepEqual(A.listUsers(db), [])
   })
 })
+
+// ---------------------------------------------------------- recovery code
+test('a recovery code is made once and then left alone', () => {
+  withDb((db) => {
+    const first = A.ensureRecoveryCode(db)
+    assert.ok(first, 'a fresh database should get a code')
+    assert.match(first, /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+
+    // Every later start must leave the code the club has written down alone.
+    assert.equal(A.ensureRecoveryCode(db), null)
+    assert.equal(A.recoveryState(db).exists, true)
+  })
+})
+
+test('the code avoids the characters people misread off paper', () => {
+  for (let i = 0; i < 200; i++) {
+    assert.doesNotMatch(A.newRecoveryCode(), /[OIL1052BZS8]/,
+      'O/0, I/1/L, S/5, B/8 and Z/2 get mistyped')
+  }
+})
+
+test('codes do not repeat', () => {
+  const seen = new Set(Array.from({ length: 500 }, () => A.newRecoveryCode()))
+  assert.equal(seen.size, 500)
+})
+
+test('the plaintext code is never stored anywhere', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const row = db.prepare('SELECT * FROM club_recovery WHERE id = 1').get() as Record<string, unknown>
+    for (const v of Object.values(row)) {
+      assert.notEqual(String(v), code)
+      assert.notEqual(String(v), A.normalizeRecoveryCode(code))
+    }
+  })
+})
+
+test('the right code resets a forgotten PIN, and the new one works', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane Novak', 'treasurer', '1234')
+
+    // She has forgotten 1234 entirely.
+    assert.throws(() => A.signIn(db, id, '9999'), /not right/)
+
+    const who = A.redeemRecoveryCode(db, id, code, '5678')
+    assert.equal(who.name, 'Jane Novak')
+
+    // Redeeming must not hand back a session -- the new PIN still gets typed.
+    const session = A.signIn(db, id, '5678')
+    assert.equal(session.role, 'treasurer')
+    assert.throws(() => A.signIn(db, id, '1234'), /not right/)
+  })
+})
+
+test('dashes, spaces and lower case are all forgiven', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    const mangled = code.replace(/-/g, ' ').toLowerCase()
+    A.redeemRecoveryCode(db, id, mangled, '4321')
+    assert.ok(A.signIn(db, id, '4321'))
+  })
+})
+
+test('a locked-out treasurer is let back in, not left locked', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    for (let i = 0; i < 5; i++) { try { A.signIn(db, id, '0000') } catch { /* expected */ } }
+    assert.throws(() => A.signIn(db, id, '1234'), /few minutes/)
+
+    A.redeemRecoveryCode(db, id, code, '2468')
+    // Resetting the PIN has to clear the lockout too, or recovery achieves nothing.
+    assert.ok(A.signIn(db, id, '2468'))
+  })
+})
+
+test('a wrong code changes nothing, and five of them lock recovery out', () => {
+  withDb((db) => {
+    A.ensureRecoveryCode(db)
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+
+    for (let i = 0; i < 4; i++) {
+      assert.throws(() => A.redeemRecoveryCode(db, id, 'AAAA-BBBB-CCCC-DDDD', '5678'),
+        /code was not right/)
+    }
+    // The original PIN must survive every failed attempt.
+    assert.ok(A.signIn(db, id, '1234'))
+
+    assert.throws(() => A.redeemRecoveryCode(db, id, 'AAAA-BBBB-CCCC-DDDD', '5678'),
+      /quarter of an hour/)
+    assert.ok(A.recoveryState(db).lockedUntil)
+  })
+})
+
+test('the lockout survives the right code -- no guessing then slipping in', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    for (let i = 0; i < 5; i++) {
+      try { A.redeemRecoveryCode(db, id, 'AAAA-BBBB-CCCC-DDDD', '5678') } catch { /* expected */ }
+    }
+    assert.throws(() => A.redeemRecoveryCode(db, id, code, '5678'), /quarter of an hour/)
+    assert.ok(A.signIn(db, id, '1234'))
+  })
+})
+
+test('a bad new PIN is refused before the code is even checked', () => {
+  withDb((db) => {
+    A.ensureRecoveryCode(db)
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    assert.throws(() => A.redeemRecoveryCode(db, id, 'AAAA-BBBB-CCCC-DDDD', '12'), /4 to 8 digits/)
+    // Rejecting it must not have burned an attempt.
+    assert.equal(A.recoveryState(db).lockedUntil, null)
+  })
+})
+
+test('a new code replaces the old one', () => {
+  withDb((db) => {
+    const old = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    const fresh = A.regenerateRecoveryCode(db)
+    assert.notEqual(fresh, old)
+    assert.throws(() => A.redeemRecoveryCode(db, id, old, '5678'), /not right/)
+    A.redeemRecoveryCode(db, id, fresh, '5678')
+    assert.ok(A.signIn(db, id, '5678'))
+  })
+})
+
+test('a new code clears a standing lockout', () => {
+  withDb((db) => {
+    A.ensureRecoveryCode(db)
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    for (let i = 0; i < 5; i++) {
+      try { A.redeemRecoveryCode(db, id, 'AAAA-BBBB-CCCC-DDDD', '5678') } catch { /* expected */ }
+    }
+    const fresh = A.regenerateRecoveryCode(db)
+    A.redeemRecoveryCode(db, id, fresh, '5678')
+    assert.ok(A.signIn(db, id, '5678'))
+  })
+})
+
+test('the code cannot be used on somebody who is switched off', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const keep = A.createUser(db, 'Jane', 'treasurer', '1234')
+    const gone = A.createUser(db, 'Old Helper', 'volunteer', '1111')
+    A.updateUser(db, gone, { active: 0 })
+    assert.throws(() => A.redeemRecoveryCode(db, gone, code, '5678'), /no longer set up/)
+    assert.ok(keep)
+  })
+})
+
+test('nothing about the recovery code reaches the audit log', () => {
+  withDb((db) => {
+    const code = A.ensureRecoveryCode(db)!
+    const id = A.createUser(db, 'Jane', 'treasurer', '1234')
+    setAuditActor(db, 'recovery code')
+    A.redeemRecoveryCode(db, id, code, '5678')
+
+    // The audit log is append-only, readable from the Activity screen and
+    // copied into every backup -- no credential belongs in it.
+    const rows = db.prepare('SELECT * FROM audit_log').all() as Array<Record<string, unknown>>
+    const dump = JSON.stringify(rows)
+    assert.equal(dump.includes('club_recovery'), false)
+    assert.equal(dump.includes(code), false)
+    assert.equal(dump.includes(A.normalizeRecoveryCode(code)), false)
+    assert.equal(dump.includes('5678'), false)
+
+    // But the PIN change itself is there, and says what did it.
+    assert.ok(rows.some((r) => r['table_name'] === 'app_user' && r['actor'] === 'recovery code'))
+  })
+})
