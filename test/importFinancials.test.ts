@@ -657,3 +657,62 @@ test('an unchanged older import is not churned through the ledger', () => {
     assert.equal(voided, 0)
   })
 })
+
+// ------------------------------------------ fixing a mapping chosen wrongly
+test('re-importing with a column pointed somewhere else moves the money', () => {
+  withDb((db) => {
+    const rows = F.readWorkbook([expenseSheet]).rows
+    // Accounting went to Insurance by mistake.
+    F.applyFinancialImport(db, F.planFinancialImport(db, rows,
+      mapOf({ Accounting: 410, Insurance: 410, Ammunition: 441, Targets: 442 }), BANK))
+
+    const plan = F.planFinancialImport(db, rows,
+      mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 }), BANK)
+
+    // The spreadsheet row has not changed at all, so the fingerprint matches.
+    // Only looking at where it actually posted catches this.
+    assert.equal(plan.summary.willUpdate, 1)
+    assert.match(plan.entries.find((e) => e.action === 'changed')!.issues.join(' '),
+      /different account/)
+
+    F.applyFinancialImport(db, plan)
+    const on = (id: number): number => (db.prepare(
+      `SELECT COALESCE(SUM(jl.debit_cents - jl.credit_cents), 0) n FROM journal_line jl
+         JOIN journal_entry je ON je.id = jl.entry_id AND je.deleted_at IS NULL
+        WHERE jl.account_id = ?`).get(id) as { n: number }).n
+    assert.equal(on(401), 2500, 'accounting is on the accounting account now')
+    assert.equal(on(410), 142500, 'and insurance is untouched')
+  })
+})
+
+test('re-importing against a different bank account moves the bank side too', () => {
+  withDb((db) => {
+    const other = L.listAccounts(db).find((a) => a.is_bank === 1 && a.id !== BANK)!
+    const rows = F.readWorkbook([expenseSheet]).rows
+    const mapping = mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 })
+
+    F.applyFinancialImport(db, F.planFinancialImport(db, rows, mapping, other.id))
+    const plan = F.planFinancialImport(db, rows, mapping, BANK)
+    assert.equal(plan.summary.willUpdate, 3, 'every row changes which account it came out of')
+
+    F.applyFinancialImport(db, plan)
+    const closing = (acc: number): number => {
+      const reg = L.register(db, acc)
+      return reg.length ? reg[reg.length - 1]!.running_cents : 0
+    }
+    assert.equal(closing(other.id), 0, 'the wrong account is emptied')
+    assert.equal(closing(BANK), -(36997 + 2500 + 142500))
+  })
+})
+
+test('a mapping left exactly as it was is still not churned', () => {
+  withDb((db) => {
+    const rows = F.readWorkbook([expenseSheet]).rows
+    const mapping = mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 })
+    F.applyFinancialImport(db, F.planFinancialImport(db, rows, mapping, BANK))
+
+    const plan = F.planFinancialImport(db, rows, mapping, BANK)
+    assert.equal(plan.summary.willUpdate, 0)
+    assert.equal(plan.summary.alreadyImported, 3)
+  })
+})

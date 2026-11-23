@@ -376,11 +376,15 @@ export function planFinancialImport(
     }>).map((r) => [r.source_id, r])
   )
 
-  // What each of those entries actually posts, for the rows that predate
-  // fingerprints: an upgraded database has none stored, and guessing those
-  // are unchanged would quietly keep whatever the older importer got wrong.
+  // What each of those entries actually posts.
+  //
+  // The fingerprint describes the spreadsheet row and nothing else, so it
+  // cannot see a mapping that was wrong: re-importing with the column pointed
+  // at the right account would report "already imported" and leave the bad
+  // posting exactly where it was. Comparing the entry itself catches that, and
+  // catches an entry from a version that stored no fingerprint at all.
   const postedLines = new Map<number, string>()
-  if ([...existing.values()].some((e) => e.source_fingerprint === null)) {
+  {
     const rows = db.prepare(
       `SELECT entry_id, account_id, debit_cents, credit_cents FROM journal_line
         WHERE entry_id IN (SELECT id FROM journal_entry
@@ -460,18 +464,25 @@ export function planFinancialImport(
     const was = existing.get(sourceId)
     const seenBefore = was !== undefined
 
-    // A row imported before fingerprints existed has none stored, so compare
-    // the entry that is actually in the books against what this row would
-    // post now. That keeps an upgrade honest: whatever the older importer got
-    // wrong is offered as a correction instead of being left to sit.
-    const edited = !seenBefore ? false
-      : was.source_fingerprint !== null ? was.source_fingerprint !== fingerprint
-      : blocking ? false
-      : was.entry_date !== row.date || postedLines.get(was.id) !== shapeOf(lines)
+    // Two different questions, and both have to be asked.
+    //
+    // The fingerprint answers "did the spreadsheet row change?" -- it carries
+    // the note, the payee and the tick, which never reach the ledger lines.
+    // Comparing the posted entry answers "is it in the books the way it would
+    // go in now?", which is the one that catches a column mapped to the wrong
+    // account. Neither question subsumes the other.
+    const rowChanged = seenBefore
+      && was.source_fingerprint !== null && was.source_fingerprint !== fingerprint
+    const postingChanged = seenBefore && !blocking
+      && (was.entry_date !== row.date || postedLines.get(was.id) !== shapeOf(lines))
+    const edited = rowChanged || postingChanged
 
     if (edited) {
-      issues.push('This row has changed in the spreadsheet since it was imported. '
-        + 'Importing again will replace the entry with what the row says now.')
+      issues.push(rowChanged
+        ? 'This row has changed in the spreadsheet since it was imported. '
+          + 'Importing again will replace the entry with what the row says now.'
+        : 'This row is in the books against a different account than the one '
+          + 'chosen now. Importing again will move it.')
     } else if (seenBefore) {
       issues.push('This row has been imported before and will be left alone.')
     }
