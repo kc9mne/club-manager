@@ -21,18 +21,42 @@ let backupTimer: NodeJS.Timeout | null = null
 const TOKEN = randomBytes(24).toString('hex')
 
 /**
+ * `--data <folder>`, or `--data=<folder>`.
+ *
+ * This is how one installation keeps several clubs apart. Installing the app
+ * twice does not: the records live in a per-user AppData folder worked out
+ * from the application's name, not from where the program was installed, so a
+ * second copy in a second folder would open the first club's books and quietly
+ * mix two clubs' accounts into one ledger.
+ */
+export function dataFromArgv(argv: string[]): string | null {
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i] ?? ''
+    if (a === '--data' && argv[i + 1]) return argv[i + 1] as string
+    if (a.startsWith('--data=')) return a.slice('--data='.length)
+  }
+  return null
+}
+
+/**
  * Where the club's records live.
  *
- *  1. CLUB_MANAGER_DATA, if set -- used for tests and throwaway copies.
- *  2. A `club-data` folder sitting next to the executable -- portable mode. The
+ *  1. --data on the command line -- one shortcut per club.
+ *  2. CLUB_MANAGER_DATA, if set -- used for tests and throwaway copies.
+ *  3. A `club-data` folder sitting next to the executable -- portable mode. The
  *     whole app plus its records is then one folder you can copy to a USB stick
  *     or hand to another officer, with nothing left behind in AppData.
- *  3. Otherwise the normal per-user AppData location.
+ *  4. Otherwise the normal per-user AppData location.
  *
  * Only checked for a packaged build: in development `process.execPath` is the
  * Electron binary inside node_modules, which is not where data belongs.
  */
 function resolveDataHome(): string | null {
+  const fromArgv = dataFromArgv(process.argv)
+  if (fromArgv) {
+    mkdirSync(fromArgv, { recursive: true })
+    return fromArgv
+  }
   const fromEnv = process.env['CLUB_MANAGER_DATA']
   if (fromEnv) return fromEnv
   if (app.isPackaged) {
@@ -51,6 +75,10 @@ const brandingDir = (): string => join(app.getPath('userData'), 'branding')
 /**
  * Two processes writing one SQLite file is the fastest way to lose a club's
  * books, so a second launch just focuses the window that already exists.
+ *
+ * The lock is held against the records folder, which is set just above, so
+ * this stops a second window on the *same* club while leaving two clubs free
+ * to be open side by side.
  */
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -344,6 +372,45 @@ app.whenReady().then(async () => {
 
     const reading = readWorkbook(sheets)
     return { path: chosen.filePaths[0], ...reading }
+  })
+
+  /**
+   * A desktop shortcut that opens a second club's books.
+   *
+   * Installing the app again would not do this: the records folder comes from
+   * the application's name, not from where it was installed, so two copies
+   * share one ledger. One installation and one shortcut per club is both
+   * simpler and the only arrangement that actually keeps them apart -- and it
+   * means an update has to be installed once rather than once per club.
+   */
+  ipcMain.handle('bfm:addClubShortcut', async (_e, clubName: string) => {
+    const name = clubName.trim()
+    if (!name) return { error: 'Give the club a name first.' }
+
+    const chosen = await dialog.showOpenDialog(win!, {
+      title: `Choose a folder to keep ${name}'s records in`,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (chosen.canceled || !chosen.filePaths[0]) return null
+    const folder = chosen.filePaths[0]
+
+    // An existing club's folder would be opened, not overwritten -- but it is
+    // almost certainly not what was meant, so say so rather than find out later.
+    const inUse = existsSync(join(folder, 'data', 'clubmanager.db'))
+
+    const safe = name.replace(/[\/:*?"<>|]/g, '-')
+    const link = join(app.getPath('desktop'), `${safe}.lnk`)
+    try {
+      shell.writeShortcutLink(link, 'create', {
+        target: process.execPath,
+        args: `--data "${folder}"`,
+        description: `Club Manager -- ${name}`,
+        appUserModelId: 'com.clubmanager.app.' + safe.toLowerCase().replace(/\s+/g, '-')
+      })
+    } catch (e) {
+      return { error: `Could not create the shortcut: ${(e as Error).message}` }
+    }
+    return { link, folder, inUse }
   })
 
   ipcMain.handle('bfm:openPath', (_e, p: string) => shell.openPath(p))

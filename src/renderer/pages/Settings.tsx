@@ -120,6 +120,7 @@ export default function Settings({ settings, onSaved }: {
 
       <People />
       <RecoveryCode />
+      <AnotherClub />
 
       <OpeningBalances />
 
@@ -695,6 +696,86 @@ function RecoveryCode() {
           {state.data?.exists ? 'Make a new recovery code' : 'Make a recovery code'}
         </button>
       )}
+    </div>
+  )
+}
+
+/**
+ * Running a second club on the same computer.
+ *
+ * The obvious move -- install the app again somewhere else -- does not work,
+ * and fails in the worst possible way: the records folder is worked out from
+ * the application's name, not from where it was installed, so the second copy
+ * opens the first club's books and the two clubs' accounts end up in one
+ * ledger. One installation, one shortcut per club, and an update only has to
+ * be installed once.
+ */
+function AnotherClub() {
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [made, setMade] = useState<{ link: string; folder: string; inUse: boolean } | null>(null)
+  const here = info().dataDir
+
+  const make = async () => {
+    setBusy(true); setError(null); setMade(null)
+    try {
+      const r = await window.bfm.addClubShortcut(name.trim())
+      if (r === null) return                       // they cancelled the folder picker
+      if ('error' in r) { setError(r.error); return }
+      setMade(r)
+      setName('')
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card">
+      <h2>Another club on this computer</h2>
+      <p className="muted small">
+        Each club keeps its own books in its own folder, opened by its own shortcut.
+        Do <strong>not</strong> install Club Manager a second time &mdash; a second copy reads
+        the same records as this one, and the two clubs would end up mixed together in one
+        ledger. One installation handles as many clubs as you like, and an update only has to
+        be installed once.
+      </p>
+      <p className="muted small">
+        This club&rsquo;s records are in <span className="mono">{here}</span>.
+      </p>
+
+      <ErrorBar error={error} />
+
+      {made && (
+        <Notice kind={made.inUse ? 'warn' : 'ok'}
+                title={made.inUse ? 'That folder already holds a club' : 'Shortcut made'}>
+          {made.inUse
+            ? <>The shortcut will open the club already kept in{' '}
+                <span className="mono small">{made.folder}</span> rather than starting a new one.
+                If that was not what you meant, make another shortcut pointing at an empty folder.</>
+            : <>Close Club Manager and double-click{' '}
+                <span className="mono small">{made.link}</span> on your desktop. It opens an
+                empty set of books and walks you through setting that club up. Records go
+                in <span className="mono small">{made.folder}</span>.</>}
+        </Notice>
+      )}
+
+      <div className="row" style={{ alignItems: 'flex-end' }}>
+        <div style={{ flex: 1, minWidth: 200 }}>
+          <label>The other club&rsquo;s name</label>
+          <input value={name} onChange={(e) => setName(e.target.value)}
+                 placeholder="e.g. Riverbend Rod and Gun" />
+        </div>
+        <button className="btn-primary" disabled={!name.trim() || busy}
+                onClick={() => void make()}>
+          {busy ? 'Working...' : 'Choose a folder and make a shortcut'}
+        </button>
+      </div>
+      <p className="hint">
+        Pick an empty folder &mdash; one per club. Both clubs can be open at the same time.
+      </p>
     </div>
   )
 }

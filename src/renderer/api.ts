@@ -11,6 +11,8 @@ export interface BfmBridge {
   savePdf(opts: { suggestedName: string; title?: string; landscape?: boolean }):
     Promise<{ path: string } | null>
   chooseWorkbook(): Promise<WorkbookReading | null>
+  addClubShortcut(clubName: string):
+    Promise<{ link: string; folder: string; inUse: boolean } | { error: string } | null>
   openPath(path: string): Promise<void>
   revealPath(path: string): Promise<void>
   setOperator(name: string): Promise<void>

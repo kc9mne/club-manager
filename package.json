@@ -1,6 +1,6 @@
 {
   "name": "club-manager",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Membership, events and finances for a small non-profit club",
   "main": "out/main/index.js",
   "author": "Paul Gariepy",
