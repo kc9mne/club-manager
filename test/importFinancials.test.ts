@@ -564,3 +564,96 @@ test('a column name on both registers does not send money to one account', () =>
     assert.equal(totalFor(331), -3000, 'ammunition sold is income, on its own account')
   })
 })
+
+// ------------------------------------------- upgrading over an older import
+/**
+ * Her actual situation: she imported with the version that dropped every
+ * income row whose date was not in column 1, so the books hold the expenses
+ * and none of the income. The question is whether upgrading means starting
+ * the club again.
+ */
+function importedWithTheOldVersion(db: DB): void {
+  // The old reader only ever saw the expense register.
+  const mapping = mapOf(
+    { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+    { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 })
+  F.applyFinancialImport(db, F.planFinancialImport(db,
+    F.readWorkbook([expenseSheet]).rows, mapping, BANK))
+  // That version knew nothing about fingerprints.
+  db.prepare("UPDATE journal_entry SET source_fingerprint = NULL WHERE source = 'import'").run()
+}
+
+test('upgrading adds the income it missed and leaves the expenses alone', () => {
+  withDb((db) => {
+    importedWithTheOldVersion(db)
+    const before = L.listEntries(db).length
+    assert.equal(before, 3)
+
+    const mapping = mapOf(
+      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+      { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 })
+    const plan = F.planFinancialImport(db,
+      F.readWorkbook([expenseSheet, incomeSheet]).rows, mapping, BANK)
+
+    // The expenses are recognised as the same entries, not re-posted.
+    assert.equal(plan.summary.alreadyImported, 3)
+    assert.equal(plan.summary.willUpdate, 0)
+    assert.equal(plan.summary.willPost, 2, 'the two income rows that were never read')
+
+    const result = F.applyFinancialImport(db, plan)
+    assert.equal(result.posted, 2)
+    assert.equal(result.updated, 0)
+    assert.equal(L.listEntries(db).length, 5, 'no duplicates of the expenses')
+    assert.equal(L.trialBalance(db).balanced, true)
+  })
+})
+
+test('an older entry that posted to the wrong account is offered as a correction', () => {
+  withDb((db) => {
+    importedWithTheOldVersion(db)
+    // The collision the old version had: ammunition bought, posted to the
+    // ammunition *income* account. With no fingerprint to compare, the entry
+    // itself has to be looked at.
+    const wrong = db.prepare(
+      `SELECT jl.id FROM journal_line jl
+         JOIN journal_entry je ON je.id = jl.entry_id
+        WHERE jl.account_id = 441`
+    ).get() as { id: number }
+    db.prepare('UPDATE journal_line SET account_id = 331 WHERE id = ?').run(wrong.id)
+
+    const mapping = mapOf(
+      { Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 },
+      { Ammunition: 331, Single: 301, Family: 302, 'Member Fees': 311 })
+    const plan = F.planFinancialImport(db,
+      F.readWorkbook([expenseSheet]).rows, mapping, BANK)
+
+    assert.equal(plan.summary.willUpdate, 1)
+    assert.equal(plan.summary.alreadyImported, 2)
+
+    F.applyFinancialImport(db, plan)
+    const back = (db.prepare(
+      `SELECT COALESCE(SUM(jl.debit_cents - jl.credit_cents), 0) n FROM journal_line jl
+         JOIN journal_entry je ON je.id = jl.entry_id AND je.deleted_at IS NULL
+        WHERE jl.account_id = 441`
+    ).get() as { n: number }).n
+    assert.equal(back, 36997, 'the purchase is back on the expense account')
+  })
+})
+
+test('an unchanged older import is not churned through the ledger', () => {
+  withDb((db) => {
+    importedWithTheOldVersion(db)
+    const mapping = mapOf({ Accounting: 401, Insurance: 410, Ammunition: 441, Targets: 442 })
+    const plan = F.planFinancialImport(db, F.readWorkbook([expenseSheet]).rows, mapping, BANK)
+
+    // Nothing has actually changed, so nothing should be voided and re-posted
+    // just because the fingerprint column is empty.
+    assert.equal(plan.summary.willUpdate, 0)
+    assert.equal(plan.summary.alreadyImported, 3)
+    F.applyFinancialImport(db, plan)
+    const voided = (db.prepare(
+      "SELECT COUNT(*) c FROM journal_entry WHERE deleted_at IS NOT NULL"
+    ).get() as { c: number }).c
+    assert.equal(voided, 0)
+  })
+})

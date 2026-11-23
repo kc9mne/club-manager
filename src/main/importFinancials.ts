@@ -369,11 +369,38 @@ export function planFinancialImport(
 ): FinancialPlan {
   const existing = new Map(
     (db.prepare(
-      `SELECT source_id, source_fingerprint FROM journal_entry
+      `SELECT id, source_id, source_fingerprint, entry_date FROM journal_entry
         WHERE source = 'import' AND source_id IS NOT NULL AND deleted_at IS NULL`
-    ).all() as Array<{ source_id: number; source_fingerprint: string | null }>)
-      .map((r) => [r.source_id, r.source_fingerprint])
+    ).all() as Array<{
+      id: number; source_id: number; source_fingerprint: string | null; entry_date: string
+    }>).map((r) => [r.source_id, r])
   )
+
+  // What each of those entries actually posts, for the rows that predate
+  // fingerprints: an upgraded database has none stored, and guessing those
+  // are unchanged would quietly keep whatever the older importer got wrong.
+  const postedLines = new Map<number, string>()
+  if ([...existing.values()].some((e) => e.source_fingerprint === null)) {
+    const rows = db.prepare(
+      `SELECT entry_id, account_id, debit_cents, credit_cents FROM journal_line
+        WHERE entry_id IN (SELECT id FROM journal_entry
+                            WHERE source = 'import' AND deleted_at IS NULL)`
+    ).all() as Array<{
+      entry_id: number; account_id: number; debit_cents: number; credit_cents: number
+    }>
+    const grouped = new Map<number, string[]>()
+    for (const r of rows) {
+      const list = grouped.get(r.entry_id) ?? []
+      list.push(`${r.account_id}:${r.debit_cents}:${r.credit_cents}`)
+      grouped.set(r.entry_id, list)
+    }
+    for (const [entryId, list] of grouped) postedLines.set(entryId, list.sort().join('|'))
+  }
+
+  /** The same shape, built from what this import would post. */
+  const shapeOf = (lines: PlannedEntry['lines']): string =>
+    lines.map((l) => `${l.account_id}:${l.debit_cents ?? 0}:${l.credit_cents ?? 0}`)
+      .sort().join('|')
 
   const unmapped = new Set<string>()
   const years = new Set<number>()
@@ -430,11 +457,17 @@ export function planFinancialImport(
     }
 
     const fingerprint = fingerprintOf(row)
-    const seenBefore = existing.has(sourceId)
-    // A row imported before the fingerprint existed has none stored. Treat it
-    // as unchanged rather than rewriting every entry on the next import.
-    const storedPrint = existing.get(sourceId) ?? null
-    const edited = seenBefore && storedPrint !== null && storedPrint !== fingerprint
+    const was = existing.get(sourceId)
+    const seenBefore = was !== undefined
+
+    // A row imported before fingerprints existed has none stored, so compare
+    // the entry that is actually in the books against what this row would
+    // post now. That keeps an upgrade honest: whatever the older importer got
+    // wrong is offered as a correction instead of being left to sit.
+    const edited = !seenBefore ? false
+      : was.source_fingerprint !== null ? was.source_fingerprint !== fingerprint
+      : blocking ? false
+      : was.entry_date !== row.date || postedLines.get(was.id) !== shapeOf(lines)
 
     if (edited) {
       issues.push('This row has changed in the spreadsheet since it was imported. '
