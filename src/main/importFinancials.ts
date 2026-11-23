@@ -54,6 +54,8 @@ export interface ParsedRow {
   note: string | null
   statedCents: number
   splitCents: number
+  /** True when the row had no date of its own and took the one above it. */
+  dateInherited: boolean
   cleared: boolean
   splits: Array<{ header: string; cents: number }>
 }
@@ -83,6 +85,19 @@ export interface WorkbookReading {
 }
 
 const norm = (v: unknown): string => String(v ?? '').trim()
+
+/**
+ * A monthly or yearly total, which carries an amount and category figures just
+ * like a transaction does.
+ *
+ * Normally they are told apart by having no date, but a row that inherits the
+ * date above it has no date either, so this has to be explicit. Importing one
+ * would double a month. If a club words its totals differently and one slips
+ * through, the register's own total will come up short against what was read,
+ * which is checked and shown before anything is written.
+ */
+const isTotalsRow = (cells: unknown[], upTo: number): boolean =>
+  cells.slice(0, Math.max(upTo, 1)).some((c) => /\btotals?\b/i.test(norm(c)))
 const lower = (v: unknown): string => norm(v).toLowerCase()
 
 function toCents(v: unknown): number | null {
@@ -218,6 +233,12 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
       break
     }
 
+    // The date column can be left blank on a row that belongs with the one
+    // above it -- a second cheque to the same payee on the same day, written
+    // as a continuation. A person reads the date off the line above; so does
+    // this. On her 2024 register that one row was $1.43 of bank charges.
+    let lastDate: string | null = null
+
     for (let r = layout.headerRow + 1; r < sheet.rows.length; r++) {
       const cells = sheet.rows[r] ?? []
       let date: string | null = null
@@ -225,7 +246,18 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
         date = toIsoDate(cells[c])
         if (date) break
       }
-      if (!date) continue
+      if (date) lastDate = date
+
+      // Totals rows carry an amount and category figures too, and the only
+      // thing that used to tell them apart was having no date.
+      const totals = isTotalsRow(cells, Math.max(layout.noteCol + 1, layout.amountCol))
+      if (totals) continue
+
+      const dateInherited = date === null && lastDate !== null
+      if (!date) {
+        if (!lastDate) continue
+        date = lastDate
+      }
 
       const splits: Array<{ header: string; cents: number }> = []
       for (const cat of layout.categories) {
@@ -246,6 +278,7 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
         note: norm(cells[layout.noteCol]) || null,
         statedCents: stated,
         splitCents: splits.reduce((a, s) => a + s.cents, 0),
+        dateInherited,
         cleared: layout.clearedCol !== null && norm(cells[layout.clearedCol]) !== '',
         splits
       })
@@ -416,6 +449,12 @@ export function planFinancialImport(
     let blocking = false
     const sourceId = sourceIdFor(row.sheet, row.excelRow)
 
+    if (row.dateInherited) {
+      // Not a problem, but not something to do silently either: the date was
+      // taken from the row above because the row itself had none.
+      issues.push(`This row has no date in the spreadsheet. It has been dated ${row.date}, `
+        + 'taken from the row above it.')
+    }
     if (row.splits.length === 0) {
       issues.push('No category has an amount on this row.')
       blocking = true

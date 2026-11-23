@@ -716,3 +716,77 @@ test('a mapping left exactly as it was is still not churned', () => {
     assert.equal(plan.summary.alreadyImported, 3)
   })
 })
+
+// ------------------------------------------- a row that carries on the one above
+/**
+ * Her 2024 register writes a second cheque to the same payee on the same day
+ * as a continuation: next cheque number, no date. A person reads the date off
+ * the line above. Requiring one dropped $1.43 of bank charges and left the
+ * register $1.43 short of its own total.
+ */
+const continuation: F.RawSheet = {
+  name: '2024 Expenses',
+  rows: [
+    ['Date 2024', 'Paid by', 'Payee', 'Amt Paid', '', 'Note:',
+      'Furniture', 'Service Charges', '', 'Check Figure'],
+    [d('2024-11-22'), 1004, 'Elan Financial Services', 1544.60, '✓', 'CC Purchases',
+      262.70, 1281.90, null, 1544.60],
+    [null, 1005, 'Elan Financial Services', 1.43, '✓', 'CC Purchases',
+      null, 1.43, null, 1.43],
+    [null, null, 'November Totals', 1546.03, null, null, 262.70, 1283.33, null, 1546.03],
+    [null, null, '12 Month Total', 1546.03, null, null, 262.70, 1283.33, null, 1546.03]
+  ]
+}
+
+test('a row with no date takes the date of the row above it', () => {
+  const { rows } = F.readWorkbook([continuation])
+  assert.equal(rows.length, 2, 'the continuation row must not be dropped')
+  assert.deepEqual(rows.map((r) => r.date), ['2024-11-22', '2024-11-22'])
+  assert.equal(rows[1]?.statedCents, 143)
+  assert.equal(rows[1]?.dateInherited, true)
+  assert.equal(rows[0]?.dateInherited, false)
+})
+
+test('carrying the date down does not let a totals row in', () => {
+  // Totals rows carry an amount and category figures just like a transaction,
+  // and used to be told apart only by having no date. Importing one doubles
+  // a month.
+  const { rows, totals } = F.readWorkbook([continuation])
+  assert.equal(rows.some((r) => /total/i.test(String(r.payee ?? ''))), false)
+  assert.equal(totals[0]?.statedCents, 154603)
+  assert.equal(totals[0]?.readCents, 154603, 'reads its own total exactly')
+})
+
+test('the inherited date is reported, not applied silently', () => {
+  withDb((db) => {
+    const { rows } = F.readWorkbook([continuation])
+    const plan = F.planFinancialImport(db, rows,
+      mapOf({ Furniture: 460, 'Service Charges': 480 }), BANK)
+    const carried = plan.entries.find((e) => e.excelRow === 3)!
+    assert.match(carried.issues.join(' '), /no date in the spreadsheet/)
+    assert.match(carried.issues.join(' '), /2024-11-22/)
+    assert.equal(carried.action, 'post', 'reported, but not held back')
+  })
+})
+
+test('a dateless row before any date at all is left alone', () => {
+  // Nothing above it to inherit from, so there is no date to guess.
+  const stray: F.RawSheet = {
+    name: '2024 Expenses',
+    rows: [
+      ['Date 2024', 'Paid by', 'Payee', 'Amt Paid', '', 'Note:',
+        'Service Charges', '', 'Check Figure'],
+      [null, 999, 'Orphan', 5, '✓', '', 5, null, 5],
+      [d('2024-03-01'), 1000, 'Real one', 7, '✓', '', 7, null, 7]
+    ]
+  }
+  const { rows } = F.readWorkbook([stray])
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]?.payee, 'Real one')
+})
+
+test('a monthly total is still kept out when every row around it has a date', () => {
+  const { rows } = F.readWorkbook([expenseSheet])
+  assert.equal(rows.some((r) => /total/i.test(String(r.payee ?? ''))), false)
+  assert.equal(rows.length, 3)
+})
