@@ -141,6 +141,8 @@ export default function ImportBooks() {
               </div>
             </div>
 
+            <Reconciliation totals={book.totals ?? []} />
+
             {book.layouts.length === 0 && (
               <Notice kind="bad" title="No registers recognised">
                 Club Manager looks for a tab with a date column, an amount column and a column
@@ -293,6 +295,76 @@ export default function ImportBooks() {
         </div>
       )}
     </>
+  )
+}
+
+/**
+ * Each register against its own totals row.
+ *
+ * The per-row check figure cannot catch the failure that matters most here: a
+ * row skipped entirely. A dropped row takes its check figure with it, so every
+ * row that was read still balances and the import looks clean while the books
+ * are quietly short. This is the check that notices -- and it is shown even
+ * when everything agrees, because "it matched" is the reassurance a treasurer
+ * is actually after before letting a year of figures in.
+ */
+function Reconciliation({ totals }: {
+  totals: Array<{ sheet: string; statedCents: number | null; readCents: number }>
+}) {
+  if (totals.length === 0) return null
+  const off = totals.filter((t) => t.statedCents !== null && t.statedCents !== t.readCents)
+  const checked = totals.filter((t) => t.statedCents !== null)
+  const unchecked = totals.filter((t) => t.statedCents === null)
+
+  const table = (
+    <table style={{ marginTop: 8 }}>
+      <thead>
+        <tr>
+          <th>Register</th>
+          <th className="num" style={{ width: 150 }}>The sheet's total</th>
+          <th className="num" style={{ width: 150 }}>What was read</th>
+          <th style={{ width: 120 }} />
+        </tr>
+      </thead>
+      <tbody>
+        {totals.map((t) => (
+          <tr key={t.sheet}>
+            <td>{t.sheet}</td>
+            <td className="num">{t.statedCents === null ? '--' : fmtMoney(t.statedCents)}</td>
+            <td className="num">{fmtMoney(t.readCents)}</td>
+            <td>
+              {t.statedCents === null ? <Chip kind="mute">no total row</Chip>
+                : t.statedCents === t.readCents ? <Chip kind="ok">matches</Chip>
+                : <Chip kind="bad">out by {fmtMoney(t.readCents - t.statedCents)}</Chip>}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+
+  if (off.length > 0) {
+    return (
+      <Notice kind="bad" title="A register does not add up to its own total">
+        Some rows were not recognised, so bringing this in would leave the books short.
+        Send the file over rather than importing it.
+        {table}
+      </Notice>
+    )
+  }
+  if (checked.length > 0 && unchecked.length === 0) {
+    return (
+      <Notice kind="ok" title="Every register matches its own total">
+        What was read adds up to exactly what each tab says it should.
+        {table}
+      </Notice>
+    )
+  }
+  return (
+    <Notice kind="warn" title="Not every register could be checked">
+      A tab with no total row of its own cannot be checked for rows that were missed.
+      {table}
+    </Notice>
   )
 }
 

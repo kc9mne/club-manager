@@ -34,6 +34,25 @@ wb.eachSheet((ws) => {
   sheets.push({ name: ws.name, rows })
 })
 
+// --raw "<tab>": dump the sheet as the importer sees it and stop.
+const rawAt = process.argv.indexOf('--raw')
+if (rawAt !== -1) {
+  const want = (process.argv[rawAt + 1] ?? '').toLowerCase()
+  for (const sheet of sheets) {
+    if (!sheet.name.toLowerCase().includes(want)) continue
+    console.log('=== ' + sheet.name + ' ===  ' + sheet.rows.length + ' rows')
+    sheet.rows.slice(0, 30).forEach((cells, i) => {
+      const shown = cells.slice(0, 9).map((c) =>
+        c === null || c === undefined ? '.'
+          : c instanceof Date ? 'Date(' + c.toISOString().slice(0, 10) + ')'
+          : typeof c === 'number' ? 'num(' + c + ')'
+          : 'str(' + String(c).slice(0, 24) + ')')
+      console.log(String(i + 1).padStart(3) + ' | ' + shown.join('  '))
+    })
+  }
+  process.exit(0)
+}
+
 const reading = readWorkbook(sheets)
 console.log('tabs in file     :', sheets.length)
 console.log('registers found  :', reading.layouts.map((l) => l.name + ' [' + l.kind + ']').join(', ') || 'none')
@@ -60,3 +79,19 @@ for (const r of reading.rows) {
 }
 console.log('')
 console.log('rows whose split does not match the stated amount:', mismatches)
+
+// The check that catches a row dropped on the floor -- the per-row check
+// figure cannot, because a skipped row takes its check figure with it.
+console.log('')
+console.log("-- against each tab's own 12 month total --")
+for (const t of reading.totals) {
+  if (t.statedCents === null) {
+    console.log('  ' + t.sheet.padEnd(18) + ' no total row to check against')
+    continue
+  }
+  const diff = t.readCents - t.statedCents
+  console.log('  ' + t.sheet.padEnd(18)
+    + ' sheet says $' + (t.statedCents / 100).toFixed(2).padStart(10)
+    + '   read $' + (t.readCents / 100).toFixed(2).padStart(10)
+    + '   ' + (diff === 0 ? 'match' : 'OUT BY $' + (diff / 100).toFixed(2)))
+}

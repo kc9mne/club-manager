@@ -32,7 +32,8 @@ export interface SheetLayout {
   name: string
   kind: SheetKind
   headerRow: number
-  dateCol: number
+  /** Every column that could hold the row's date, leftmost first. */
+  dateCols: number[]
   amountCol: number
   payeeCol: number | null
   paidByCol: number | null
@@ -56,10 +57,28 @@ export interface ParsedRow {
   splits: Array<{ header: string; cents: number }>
 }
 
+/**
+ * What a register's own totals row says, against what was actually read off it.
+ *
+ * This exists because the per-row check figure cannot catch the one failure
+ * that matters most: a row skipped entirely. A dropped row takes its check
+ * figure with it, so every row that *was* read still balances and the import
+ * looks clean while the books are quietly short. Comparing against the tab's
+ * own "12 Month Total" is the only check that notices.
+ */
+export interface SheetTotal {
+  sheet: string
+  /** What the tab's own totals row says, or null if it has none. */
+  statedCents: number | null
+  /** What the rows that were read add up to. */
+  readCents: number
+}
+
 export interface WorkbookReading {
   layouts: SheetLayout[]
   rows: ParsedRow[]
   skipped: string[]
+  totals: SheetTotal[]
 }
 
 const norm = (v: unknown): string => String(v ?? '').trim()
@@ -144,11 +163,19 @@ export function detectLayout(sheet: RawSheet): SheetLayout | null {
   }
   if (categories.length === 0) return null
 
+  // The date is not always in the first column. One of these tabs stacks two
+  // layouts: an upper block headed "Range Night Date" in column 1, and a lower
+  // block that starts at the "Deposited" column, where the deposit date is the
+  // only date on the row. Trusting a fixed position silently dropped an entire
+  // block of real income. Everything left of the amount is a candidate instead,
+  // which is safe because a total row or a spacer carries no date at all.
+  const dateCols = Array.from({ length: Math.max(amountCol, 1) }, (_, i) => i)
+
   return {
     name: sheet.name,
     kind,
     headerRow,
-    dateCol: 0,
+    dateCols,
     amountCol,
     payeeCol: payeeCol === -1 ? null : payeeCol,
     paidByCol: paidByCol === -1 ? null : paidByCol,
@@ -159,14 +186,17 @@ export function detectLayout(sheet: RawSheet): SheetLayout | null {
 }
 
 /**
- * Reads the register rows. A row counts only if the first column holds a
- * date -- which is what separates real transactions from the monthly totals,
- * the blank spacers and the stray formula cells these sheets are full of.
+ * Reads the register rows. A row counts only if one of the columns left of the
+ * amount holds a date -- which is what separates real transactions from the
+ * monthly totals, the blank spacers and the stray formula cells these sheets
+ * are full of. Only a real date counts: a number is never read as one, so an
+ * attendance count or a cheque number cannot be mistaken for a transaction.
  */
 export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
   const layouts: SheetLayout[] = []
   const rows: ParsedRow[] = []
   const skipped: string[] = []
+  const totals: SheetTotal[] = []
 
   for (const sheet of sheets) {
     const layout = detectLayout(sheet)
@@ -175,10 +205,25 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
       continue
     }
     layouts.push(layout)
+    const firstRowOfSheet = rows.length
+
+    // The tab's own grand total, wherever its label sits.
+    let statedTotal: number | null = null
+    for (const cells of sheet.rows) {
+      const labelled = (cells ?? []).slice(0, layout.amountCol)
+        .some((c) => /\b(12|twelve)\s*month\s*total\b/i.test(norm(c)))
+      if (!labelled) continue
+      statedTotal = toCents((cells ?? [])[layout.amountCol])
+      break
+    }
 
     for (let r = layout.headerRow + 1; r < sheet.rows.length; r++) {
       const cells = sheet.rows[r] ?? []
-      const date = toIsoDate(cells[layout.dateCol])
+      let date: string | null = null
+      for (const c of layout.dateCols) {
+        date = toIsoDate(cells[c])
+        if (date) break
+      }
       if (!date) continue
 
       const splits: Array<{ header: string; cents: number }> = []
@@ -204,9 +249,15 @@ export function readWorkbook(sheets: RawSheet[]): WorkbookReading {
         splits
       })
     }
+
+    totals.push({
+      sheet: sheet.name,
+      statedCents: statedTotal,
+      readCents: rows.slice(firstRowOfSheet).reduce((a, x) => a + x.statedCents, 0)
+    })
   }
 
-  return { layouts, rows, skipped }
+  return { layouts, rows, skipped, totals }
 }
 
 // ------------------------------------------------------------------ planning

@@ -208,6 +208,8 @@ export interface WorkbookReading {
   }>
   rows: ParsedFinancialRow[]
   skipped: string[]
+  /** Each register's own totals row against what was read off it. */
+  totals: Array<{ sheet: string; statedCents: number | null; readCents: number }>
 }
 
 export interface PlannedFinancialEntry {
