@@ -333,7 +333,8 @@ export const api = {
   setCleared: (lineId: number, cleared_on: string | null) =>
     call<{ ok: true }>('POST', `/register/lines/${lineId}/cleared`, { cleared_on }),
 
-  statement: (from: string, to: string) => call<Statement>('GET', `/reports/statement${qs({ from, to })}`),
+  statement: (from: string, to: string, includeEmpty = false) =>
+    call<Statement>('GET', `/reports/statement${qs({ from, to, empty: includeEmpty ? 1 : undefined })}`),
   comparison: (asOf: string, years = 3) =>
     call<Comparison>('GET', `/reports/comparison${qs({ asOf, years })}`),
   nonMemberIncome: (year: number) => call<NonMemberIncome>('GET', `/reports/nonmember${qs({ year })}`),

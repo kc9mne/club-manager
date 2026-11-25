@@ -16,6 +16,8 @@ export interface StatementLine {
   name: string
   type: AccountType
   isParent: boolean
+  /** A real bank or cash account, which belongs on a balance sheet regardless. */
+  isBank: boolean
   opening: number
   periodDebit: number
   periodCredit: number
@@ -115,7 +117,9 @@ function buildSection(
   byParent: Map<number | null, Account[]>,
   opening: Map<number, Totals>,
   period: Map<number, Totals>,
-  ytd: Map<number, Totals>
+  ytd: Map<number, Totals>,
+  /** Keep accounts that never moved, for a printed sheet that lists them all. */
+  includeEmpty = false
 ): StatementSection {
   const lines: StatementLine[] = []
 
@@ -141,6 +145,7 @@ function buildSection(
       name: a.name,
       type: a.type,
       isParent: kids.length > 0,
+      isBank: a.is_bank === 1,
       opening: 0, periodDebit: 0, periodCredit: 0, period: 0, closing: 0, ytd: 0
     }
     lines.push(line)
@@ -169,12 +174,30 @@ function buildSection(
   total.closing = total.opening + total.period
 
   // Accounts that never moved and hold no balance are noise on a statement.
-  const keep = lines.filter((l) => l.opening !== 0 || l.period !== 0 || l.closing !== 0 || l.ytd !== 0)
+  // A bank or cash account is the exception: a club's balance sheet lists
+  // every account it holds, because "the petty cash tin is empty" is itself
+  // worth saying, and a treasurer comparing against her own statement will
+  // notice a line that has gone missing.
+  const kept = new Set(
+    lines.filter((l) => includeEmpty || l.isBank || l.opening !== 0 || l.period !== 0
+      || l.closing !== 0 || l.ytd !== 0).map((l) => l.id)
+  )
+  // Keep the parents of anything kept, or a child outlives its heading.
+  const byId = new Map(lines.map((l) => [l.id, l]))
+  for (const l of lines) {
+    if (!kept.has(l.id)) continue
+    let p = l.parent_id
+    while (p !== null && !kept.has(p)) {
+      kept.add(p)
+      p = byId.get(p)?.parent_id ?? null
+    }
+  }
+  const keep = lines.filter((l) => kept.has(l.id))
   return { title, lines: keep.length > 0 ? keep : [], total }
 }
 
 export function buildStatement(
-  db: DB, from: string, to: string, fiscalStartMonth = 1
+  db: DB, from: string, to: string, fiscalStartMonth = 1, includeEmpty = false
 ): Statement {
   const yearStart = fiscalYearStart(to, fiscalStartMonth)
 
@@ -193,11 +216,11 @@ export function buildStatement(
   const rootsOf = (type: AccountType): Account[] =>
     (byParent.get(null) ?? []).filter((a) => a.type === type)
 
-  const assets = buildSection('Assets', rootsOf('asset'), byParent, openingCumulative, period, ytd)
-  const liabilities = buildSection('Liabilities', rootsOf('liability'), byParent, openingCumulative, period, ytd)
-  const equity = buildSection('Equity', rootsOf('net_assets'), byParent, openingCumulative, period, ytd)
-  const income = buildSection('Income', rootsOf('revenue'), byParent, openingThisYear, period, ytd)
-  const expenses = buildSection('Expenses', rootsOf('expense'), byParent, openingThisYear, period, ytd)
+  const assets = buildSection('Assets', rootsOf('asset'), byParent, openingCumulative, period, ytd, includeEmpty)
+  const liabilities = buildSection('Liabilities', rootsOf('liability'), byParent, openingCumulative, period, ytd, includeEmpty)
+  const equity = buildSection('Equity', rootsOf('net_assets'), byParent, openingCumulative, period, ytd, includeEmpty)
+  const income = buildSection('Income', rootsOf('revenue'), byParent, openingThisYear, period, ytd, includeEmpty)
+  const expenses = buildSection('Expenses', rootsOf('expense'), byParent, openingThisYear, period, ytd, includeEmpty)
 
   // Prior years' surplus has to land in equity. Without a formal year-end
   // closing entry it is not in any equity account, so it is computed here --

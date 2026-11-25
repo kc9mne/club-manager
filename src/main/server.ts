@@ -406,7 +406,9 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
   app.get('/api/reports/statement', (req, res) => {
     const to = (req.query.to as string) || new Date().toISOString().slice(0, 10)
     const from = (req.query.from as string) || `${to.slice(0, 7)}-01`
-    ok(res, buildStatement(db, from, to, fiscalStart()))
+    // empty=1 keeps accounts that never moved, which the printed statement
+    // lists so it can be read line against the club's own paperwork.
+    ok(res, buildStatement(db, from, to, fiscalStart(), req.query.empty === '1'))
   })
   app.get('/api/reports/comparison', (req, res) => {
     const anchor = (req.query.asOf as string) || new Date().toISOString().slice(0, 10)

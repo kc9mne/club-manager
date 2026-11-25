@@ -239,3 +239,43 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .print-head .club { font-size: 15pt; font-weight: 700; }
 .print-head .what { font-size: 12pt; }
 .print-head .when { font-size: 9pt; color: #444; margin-top: 2px; }
+
+/* ---------------------------------------------------------------- printed
+   balance sheet, in the layout a treasurer's own statements come out in:
+   one column of figures, indented groups, a rule above each total and a
+   double rule under the two that have to agree. */
+.qb-title { text-align: center; margin-bottom: 14px; }
+.qb-title .club { font-size: 14pt; font-weight: 700; }
+.qb-title .what { font-size: 13pt; font-weight: 700; }
+.qb-title .when { font-size: 11pt; font-weight: 700; }
+
+table.qb { width: 100%; border-collapse: collapse; }
+table.qb td { border: 0; padding: 1px 0; vertical-align: bottom; }
+table.qb td.num {
+  text-align: right; white-space: nowrap; width: 150px;
+  font-variant-numeric: tabular-nums;
+}
+table.qb tr.gap td { height: 14px; }
+/* The rule belongs over the figure only, the way a ledger rules a column. */
+table.qb tr.rule-single td.num { border-top: 1px solid var(--ink); }
+table.qb tr.rule-double td.num {
+  border-top: 1px solid var(--ink); border-bottom: 3px double var(--ink);
+}
+
+@media print {
+  table.qb { font-size: 10.5pt; }
+}
+
+/* The two statements are page one and page two; whatever the app adds starts
+   a page of its own so it never crowds the pages she compares against. */
+table.qb thead th { border: 0; padding: 0 0 4px; background: transparent; }
+table.qb tr.qb-colhead th.num {
+  text-align: right; font-size: 9pt; font-weight: 700;
+  text-transform: none; letter-spacing: 0; color: var(--ink);
+}
+table.qb td.num:last-child, table.qb th.num:last-child { padding-left: 14px; }
+
+@media print {
+  .qb-sheet + .qb-sheet { break-before: page; }
+  .page-three { break-before: page; }
+}
