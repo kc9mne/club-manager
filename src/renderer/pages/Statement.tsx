@@ -242,9 +242,7 @@ export default function Statement() {
           {/* Page 1 and page 2 of the printout, in her order. Anything else
               the app has to say follows on page 3. */}
           <PrintBalanceSheet s={s} clubName={clubName} />
-          <PrintProfitLoss s={s} clubName={clubName}
-                           monthLabel={monthName(month)}
-                           yearLabel={`January through ${monthName(month)} ${year}`} />
+          <PrintProfitLoss s={s} clubName={clubName} />
 
           {nmi.data && nmi.data.totalCents > 0 && (
             <div className="card page-three">
@@ -332,10 +330,6 @@ interface SheetRow {
   indent: number
   /** null prints nothing at all, which is what an empty account should do. */
   amount: number | null
-  /** The second figure column, used by the profit and loss. */
-  second?: number | null
-  /** Each column opens with its own dollar sign, so they are tracked apart. */
-  dollarSecond?: boolean
   dollar: boolean
   rule?: 'single' | 'double'
   bold?: boolean
@@ -467,113 +461,100 @@ function PrintBalanceSheet({ s, clubName }: { s: Statement; clubName: string }) 
 /**
  * The profit and loss as she prints it: page two of her report.
  *
- * Two figure columns, the month and the year to date, and every account in
- * the chart whether or not anything went through it. Listing the empty ones
- * looks wasteful until you watch a treasurer check a statement -- she reads
- * down both copies together, and a line that is missing on one side costs
- * more time than twenty blank rows.
+ * One column, the year to date. No subtotal under each group -- the accounts
+ * are listed, then one total for income and one for expenses.
+ *
+ * The part that matters is what sits at the bottom. Fundraising is kept out
+ * of both totals and netted in a block of its own, so the statement answers a
+ * question the combined figure hides: does the club cover its own running
+ * costs, or is the fundraiser quietly paying for them? For 2025 the ordinary
+ * side ran at a loss of $220.08 and the brat stand brought in $6,042.97.
  */
-function profitLossRows(s: Statement, monthLabel: string): SheetRow[] {
+function profitLossRows(s: Statement): SheetRow[] {
   const rows: SheetRow[] = []
-  // The two columns fill up independently -- a month with nothing in it leaves
-  // its column blank while the year-to-date column runs on -- so each carries
-  // its own dollar sign on the first figure to appear in it.
   let runStart = true
-  let runStartSecond = true
   const push = (r: Omit<SheetRow, 'dollar'> & { total?: boolean }): void => {
     const isTotal = r.total === true
-    rows.push({ ...r, dollar: isTotal || runStart, dollarSecond: isTotal || runStartSecond })
+    rows.push({ ...r, dollar: isTotal || runStart })
     if (r.amount !== null) runStart = isTotal
-    if (r.second !== null && r.second !== undefined) runStartSecond = isTotal
   }
   const heading = (label: string, indent: number, bold = false): void => {
-    rows.push({ key: label + indent, label, indent, amount: null, second: null,
-                dollar: false, bold })
+    rows.push({ key: label + indent, label, indent, amount: null, dollar: false, bold })
   }
-  const grouped = (lines: StatementLine[]): Array<{ head: StatementLine; kids: StatementLine[] }> => {
-    const out: Array<{ head: StatementLine; kids: StatementLine[] }> = []
-    for (const l of lines) {
-      if (l.depth === 0) out.push({ head: l, kids: [] })
-      else out[out.length - 1]?.kids.push(l)
-    }
-    return out
+  const blank = (key: string): void => {
+    rows.push({ key, label: '', indent: 0, amount: null, dollar: false })
   }
 
-  const section = (sec: StatementSection, heading1: string, totalLabel: string,
-                   prefix: string): void => {
-    heading(heading1, 1, true)
-    for (const g of grouped(sec.lines)) {
-      if (g.kids.length === 0) {
-        // A standalone account: its own figure, no subtotal to follow.
-        push({ key: prefix + g.head.id, label: g.head.name, indent: 2,
-               amount: g.head.period || null, second: g.head.ytd || null })
-        continue
-      }
-      // A group heading carries no figure of its own; the subtotal comes
-      // after its accounts, which is where she reads it.
-      heading(g.head.name, 2)
-      for (const k of g.kids) {
-        push({ key: prefix + k.id, label: k.name, indent: 2 + k.depth,
-               amount: k.isParent ? null : (k.period || null),
-               second: k.isParent ? null : (k.ytd || null) })
-      }
-      // A group that nothing went through all year needs no subtotal; the
-      // accounts are listed so she can see they exist, and that is enough.
-      if (g.head.period !== 0 || g.head.ytd !== 0) {
-        push({ key: prefix + 't' + g.head.id, label: `Total ${g.head.name}`, indent: 2,
-               amount: g.head.period, second: g.head.ytd, rule: 'single', total: true })
-      }
+  /** Everything flagged fundraising, which is shown on its own below. */
+  const sum = (lines: StatementLine[], want: boolean): number => lines
+    .filter((l) => l.depth === 0 && l.fundraising === want)
+    .reduce((a, l) => a + l.ytd, 0)
+
+  const ordinary = (sec: StatementSection, label: string, totalLabel: string,
+                    prefix: string): number => {
+    heading(label, 1, true)
+    let skipping = false
+    for (const l of sec.lines) {
+      // A flagged group takes its children with it.
+      if (l.depth === 0) skipping = l.fundraising
+      if (skipping) continue
+      push({ key: prefix + l.id, label: l.name, indent: 2 + l.depth,
+             amount: l.isParent ? null : (l.ytd || null) })
     }
+    const total = sum(sec.lines, false)
     push({ key: prefix + 'total', label: totalLabel, indent: 1,
-           amount: sec.total.period, second: sec.total.ytd, rule: 'single', total: true })
+           amount: total, rule: 'single', total: true })
+    return total
   }
 
-  section(s.activities.income, 'Income', 'Total Income', 'i')
-  rows.push({ key: 'pgap', label: '', indent: 0, amount: null, second: null, dollar: false })
-  runStart = true
-  runStartSecond = true
-  section(s.activities.expenses, 'Expenses', 'Total Expense', 'e')
-  push({ key: 'net', label: 'Net Income or (Loss)', indent: 1,
-         amount: s.activities.net.period, second: s.activities.net.ytd,
-         rule: 'double', bold: true, total: true })
-  void monthLabel
+  const income = ordinary(s.activities.income, 'Income', 'Total Income', 'i')
+  blank('g1')
+  const expense = ordinary(s.activities.expenses, 'Expenses', 'Total Expenses', 'e')
+  blank('g2')
+  push({ key: 'netord', label: 'Net Income', indent: 1, amount: income - expense,
+         total: true })
+
+  const fundIn = sum(s.activities.income.lines, true)
+  const fundOut = sum(s.activities.expenses.lines, true)
+  if (fundIn !== 0 || fundOut !== 0) {
+    blank('g3')
+    heading('Special Events', 1)
+    push({ key: 'sei', label: 'Income', indent: 2, amount: fundIn })
+    push({ key: 'sep', label: 'Purchases', indent: 2, amount: fundOut })
+    push({ key: 'set', label: 'Total Special Event', indent: 1,
+           amount: fundIn - fundOut, rule: 'single', total: true })
+  }
+
+  blank('g4')
+  push({ key: 'netall', label: 'Total Net Income', indent: 1,
+         amount: income - expense + fundIn - fundOut, rule: 'double', total: true })
   return rows
 }
 
-function PrintProfitLoss({ s, clubName, monthLabel, yearLabel }: {
-  s: Statement
-  clubName: string
-  monthLabel: string
-  yearLabel: string
-}) {
+function PrintProfitLoss({ s, clubName }: { s: Statement; clubName: string }) {
+  const asOf = new Date(`${s.to}T00:00:00`)
+    .toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+
   return (
     <div className="print-only qb-sheet">
       <div className="qb-title">
         <div className="club">{clubName}</div>
         <div className="what">Profit &amp; Loss</div>
-        <div className="when">{yearLabel}</div>
+        <div className="when">As of {asOf}</div>
       </div>
 
       <table className="qb">
         <thead>
-          <tr className="qb-colhead">
-            <th />
-            <th className="num">{monthLabel}</th>
-            <th className="num">Year to Date</th>
-          </tr>
+          <tr className="qb-colhead"><th /><th className="num">Year to Date</th></tr>
         </thead>
         <tbody>
-          {profitLossRows(s, monthLabel).map((r) => (
-            <tr key={r.key} className={r.rule ? `rule-${r.rule}` : (r.key === 'pgap' ? 'gap' : undefined)}>
+          {profitLossRows(s).map((r) => (
+            <tr key={r.key} className={r.rule ? `rule-${r.rule}` : (r.label === '' ? 'gap' : undefined)}>
               <td style={{ paddingLeft: r.indent * 18, fontWeight: r.bold ? 700 : 400 }}>
                 {r.label}
               </td>
               <td className="num" style={{ fontWeight: r.bold ? 700 : 400 }}>
                 {r.amount === null ? '' : sheetMoney(r.amount, r.dollar)}
-              </td>
-              <td className="num" style={{ fontWeight: r.bold ? 700 : 400 }}>
-                {r.second === null || r.second === undefined
-                  ? '' : sheetMoney(r.second, r.dollarSecond === true)}
               </td>
             </tr>
           ))}

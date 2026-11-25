@@ -18,6 +18,8 @@ export interface StatementLine {
   isParent: boolean
   /** A real bank or cash account, which belongs on a balance sheet regardless. */
   isBank: boolean
+  /** Shown apart from ordinary running; inherited from the group above. */
+  fundraising: boolean
   opening: number
   periodDebit: number
   periodCredit: number
@@ -123,7 +125,7 @@ function buildSection(
 ): StatementSection {
   const lines: StatementLine[] = []
 
-  const visit = (a: Account, depth: number): { o: number; p: number; y: number; pd: number; pc: number } => {
+  const visit = (a: Account, depth: number, inherited = false): { o: number; p: number; y: number; pd: number; pc: number } => {
     const kids = byParent.get(a.id) ?? []
     const own = {
       o: opening.get(a.id) ?? zero(),
@@ -146,12 +148,13 @@ function buildSection(
       type: a.type,
       isParent: kids.length > 0,
       isBank: a.is_bank === 1,
+      fundraising: inherited || a.fundraising === 1,
       opening: 0, periodDebit: 0, periodCredit: 0, period: 0, closing: 0, ytd: 0
     }
     lines.push(line)
 
     for (const kid of kids) {
-      const r = visit(kid, depth + 1)
+      const r = visit(kid, depth + 1, inherited || a.fundraising === 1)
       o += r.o; p += r.p; y += r.y; pd += r.pd; pc += r.pc
     }
 

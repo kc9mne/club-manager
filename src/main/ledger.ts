@@ -12,6 +12,8 @@ export interface Account {
   name: string
   type: AccountType
   is_bank: 0 | 1
+  /** Shown apart from ordinary running on the printed statement. */
+  fundraising: 0 | 1
   description: string | null
   sort_order: number
   active: 0 | 1
@@ -80,7 +82,7 @@ export class LedgerError extends Error {}
 // ----------------------------------------------------------------- accounts
 export function listAccounts(db: DB, opts: { includeInactive?: boolean } = {}): Account[] {
   return db.prepare(
-    `SELECT id, entity_id, parent_id, code, name, type, is_bank, description, sort_order, active
+    `SELECT id, entity_id, parent_id, code, name, type, is_bank, fundraising, description, sort_order, active
        FROM account
       WHERE deleted_at IS NULL ${opts.includeInactive ? '' : 'AND active = 1'}
       ORDER BY sort_order, code`
@@ -93,8 +95,8 @@ export function getAccount(db: DB, id: number): Account | undefined {
 
 export function createAccount(db: DB, b: Record<string, unknown>): number {
   const info = db.prepare(
-    `INSERT INTO account (entity_id, parent_id, code, name, type, is_bank, description, sort_order, active)
-     VALUES (@entity_id, @parent_id, @code, @name, @type, @is_bank, @description, @sort_order, @active)`
+    `INSERT INTO account (entity_id, parent_id, code, name, type, is_bank, fundraising, description, sort_order, active)
+     VALUES (@entity_id, @parent_id, @code, @name, @type, @is_bank, @fundraising, @description, @sort_order, @active)`
   ).run({
     entity_id: b.entity_id ?? 1,
     parent_id: b.parent_id ?? null,
@@ -102,6 +104,7 @@ export function createAccount(db: DB, b: Record<string, unknown>): number {
     name: String(b.name ?? '').trim(),
     type: b.type,
     is_bank: b.is_bank ? 1 : 0,
+    fundraising: b.fundraising ? 1 : 0,
     description: b.description ?? null,
     sort_order: b.sort_order ?? 999,
     active: b.active === undefined ? 1 : b.active ? 1 : 0
@@ -110,7 +113,8 @@ export function createAccount(db: DB, b: Record<string, unknown>): number {
 }
 
 export function updateAccount(db: DB, id: number, b: Record<string, unknown>): void {
-  const allowed = ['parent_id', 'code', 'name', 'type', 'is_bank', 'description', 'sort_order', 'active']
+  const allowed = ['parent_id', 'code', 'name', 'type', 'is_bank', 'fundraising',
+                   'description', 'sort_order', 'active']
   const keys = allowed.filter((k) => Object.prototype.hasOwnProperty.call(b, k))
   if (keys.length === 0) return
 

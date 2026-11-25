@@ -81,3 +81,63 @@ test('a kept account never outlives its heading', () => {
     }
   })
 })
+
+// ------------------------------------------------- fundraising shown apart
+test('fundraising is kept out of the ordinary totals and netted below', () => {
+  withDb((db) => {
+    const seeded = L.listAccounts(db)
+    const fund = seeded.filter((a) => a.fundraising === 1).map((a) => a.code).sort()
+    assert.deepEqual(fund, ['4400', '5500'],
+      'the seeded chart marks special events income and purchases')
+
+    // Ordinary running: $262 in, $482.08 out. Fundraising: $8,257.60 in,
+    // $2,214.63 out. Her statement shows the two apart.
+    L.postEntry(db, {
+      entry_date: '2025-03-01', memo: 'dues', lines: [
+        { account_id: 101, debit_cents: 26200 }, { account_id: 302, credit_cents: 26200 }]
+    })
+    L.postEntry(db, {
+      entry_date: '2025-04-01', memo: 'bills', lines: [
+        { account_id: 401, debit_cents: 48208 }, { account_id: 101, credit_cents: 48208 }]
+    })
+    L.postEntry(db, {
+      entry_date: '2025-10-01', memo: 'brat stand', lines: [
+        { account_id: 101, debit_cents: 825760 }, { account_id: 341, credit_cents: 825760 }]
+    })
+    L.postEntry(db, {
+      entry_date: '2025-10-02', memo: 'brat stand supplies', lines: [
+        { account_id: 450, debit_cents: 221463 }, { account_id: 101, credit_cents: 221463 }]
+    })
+
+    const s = buildStatement(db, '2025-01-01', '2025-12-31', 1, true)
+    const top = (sec: { lines: Array<{ depth: number; fundraising: boolean; ytd: number }> },
+                 want: boolean): number =>
+      sec.lines.filter((l) => l.depth === 0 && l.fundraising === want)
+        .reduce((a, l) => a + l.ytd, 0)
+
+    assert.equal(top(s.activities.income, false), 26200, 'ordinary income')
+    assert.equal(top(s.activities.expenses, false), 48208, 'ordinary expenses')
+    assert.equal(top(s.activities.income, true), 825760, 'fundraising income')
+    assert.equal(top(s.activities.expenses, true), 221463, 'fundraising purchases')
+
+    // The split has to add back up to the same bottom line.
+    const ordinary = top(s.activities.income, false) - top(s.activities.expenses, false)
+    const events = top(s.activities.income, true) - top(s.activities.expenses, true)
+    assert.equal(ordinary, -22008, 'the club did not cover its own running costs')
+    assert.equal(events, 604297)
+    assert.equal(ordinary + events, s.activities.net.ytd)
+    assert.equal(s.activities.net.ytd, 582289)
+  })
+})
+
+test('the flag is inherited by everything under a group', () => {
+  withDb((db) => {
+    const s = buildStatement(db, '2025-01-01', '2025-12-31', 1, true)
+    const foodStand = s.activities.income.lines.find((l) => l.code === '4410')
+    assert.ok(foodStand, 'Food Stand sits under Special Events Income')
+    // 4410 is not flagged itself; it inherits from 4400 above it.
+    assert.equal(foodStand.fundraising, true)
+    const dues = s.activities.income.lines.find((l) => l.code === '4010')
+    assert.equal(dues?.fundraising, false)
+  })
+})

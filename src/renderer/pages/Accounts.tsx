@@ -19,12 +19,14 @@ interface Draft {
   name: string
   type: AccountType
   is_bank: boolean
+  fundraising: boolean
   description: string
   active: boolean
 }
 
 const emptyDraft = (type: AccountType): Draft => ({
-  parent_id: '', code: '', name: '', type, is_bank: false, description: '', active: true
+  parent_id: '', code: '', name: '', type, is_bank: false, fundraising: false,
+  description: '', active: true
 })
 
 /** Depth-first within a type, so children sit under their parent. */
@@ -66,6 +68,7 @@ export default function Accounts() {
       name: a.name,
       type: a.type,
       is_bank: a.is_bank === 1,
+      fundraising: a.fundraising === 1,
       description: a.description ?? '',
       active: a.active === 1
     })
@@ -113,6 +116,7 @@ export default function Accounts() {
                     </td>
                     <td style={{ width: 150 }}>
                       {a.is_bank === 1 && <Chip kind="ok">bank account</Chip>}
+                      {a.fundraising === 1 && <Chip kind="mute">fundraising</Chip>}
                       {a.active === 0 && <Chip kind="mute">retired</Chip>}
                     </td>
                   </tr>
@@ -163,6 +167,7 @@ function AccountDrawer({ draft, setDraft, accounts, onClose, onSaved, onError }:
         name: draft.name.trim(),
         type: draft.type,
         is_bank: draft.is_bank ? 1 : 0,
+        fundraising: draft.fundraising ? 1 : 0,
         description: draft.description.trim() || null,
         active: draft.active ? 1 : 0
       }
@@ -257,6 +262,17 @@ function AccountDrawer({ draft, setDraft, accounts, onClose, onSaved, onError }:
             <input type="checkbox" checked={draft.is_bank} style={{ width: 'auto' }}
                    onChange={(e) => set('is_bank', e.target.checked)} />
             This is a bank or cash account
+          </label>
+        </Field>
+      )}
+
+      {(draft.type === 'revenue' || draft.type === 'expense') && (
+        <Field label=""
+               hint="Kept out of the income and expense totals on the printed statement and netted in a block of its own, so the figures show whether the club covers its own running costs. Ticking a group covers everything under it.">
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 400 }}>
+            <input type="checkbox" checked={draft.fundraising} style={{ width: 'auto' }}
+                   onChange={(e) => set('fundraising', e.target.checked)} />
+            This is fundraising &mdash; show it separately
           </label>
         </Field>
       )}

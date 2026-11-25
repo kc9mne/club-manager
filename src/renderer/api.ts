@@ -104,6 +104,7 @@ export interface Account {
   name: string
   type: AccountType
   is_bank: 0 | 1
+  fundraising: 0 | 1
   description: string | null
   sort_order: number
   active: 0 | 1
@@ -150,11 +151,16 @@ export interface RegisterRow {
 
 export interface StatementLine {
   id: number
+  parent_id: number | null
   depth: number
   code: string
   name: string
   type: AccountType
   isParent: boolean
+  /** A real bank or cash account, listed on the balance sheet even at zero. */
+  isBank: boolean
+  /** Fundraising, shown apart from ordinary running on the printed statement. */
+  fundraising: boolean
   opening: number
   period: number
   closing: number
