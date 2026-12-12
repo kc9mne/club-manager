@@ -371,10 +371,63 @@ export interface Comparison {
 const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December']
+
 function previousYearStart(start: string): string {
   const d = new Date(`${start}T00:00:00Z`)
   d.setUTCFullYear(d.getUTCFullYear() - 1)
   return d.toISOString().slice(0, 10)
+}
+
+/**
+ * The same accounts walked across any set of windows, one figure per window.
+ *
+ * Shared by the year-on-year page and the three-month one: a quarter and a
+ * year differ only in where the window edges fall, and having one tree-walk
+ * means a subtotal cannot tie out on one page and not the other.
+ */
+function sectionAcross(
+  title: string,
+  type: AccountType,
+  byParent: Map<number | null, Account[]>,
+  totalsPerWindow: Array<Map<number, Totals>>
+): ComparisonSection {
+  const lines: ComparisonLine[] = []
+
+  const visit = (a: Account, depth: number): number[] => {
+    const kids = byParent.get(a.id) ?? []
+    const own = totalsPerWindow.map((t) => {
+      const v = t.get(a.id)
+      return v ? signedBalance(a.type, v.debit, v.credit) : 0
+    })
+
+    const line: ComparisonLine = {
+      id: a.id, depth, code: a.code, name: a.name, type: a.type,
+      isParent: kids.length > 0, amounts: own.slice(), change: 0, changePercent: null
+    }
+    lines.push(line)
+
+    const summed = own.slice()
+    for (const kid of kids) {
+      const kidAmounts = visit(kid, depth + 1)
+      kidAmounts.forEach((v, i) => { summed[i] = (summed[i] ?? 0) + v })
+    }
+
+    line.amounts = summed
+    const latest = summed.at(-1) ?? 0
+    const prior = summed.length > 1 ? (summed.at(-2) ?? 0) : 0
+    line.change = latest - prior
+    line.changePercent = prior === 0 ? null : ((latest - prior) / Math.abs(prior)) * 100
+    return summed
+  }
+
+  const totals = new Array(totalsPerWindow.length).fill(0) as number[]
+  for (const root of (byParent.get(null) ?? []).filter((a) => a.type === type)) {
+    visit(root, 0).forEach((v, i) => { totals[i] = (totals[i] ?? 0) + v })
+  }
+
+  return { title, lines: lines.filter((l) => l.amounts.some((v) => v !== 0)), totals }
 }
 
 /**
@@ -407,47 +460,8 @@ export function buildComparison(
   const byParent = forest(accounts)
   const totalsPerYear = years.map((w) => accountTotals(db, { from: w.from, to: w.to }))
 
-  const section = (title: string, type: AccountType): ComparisonSection => {
-    const lines: ComparisonLine[] = []
-
-    const visit = (a: Account, depth: number): number[] => {
-      const kids = byParent.get(a.id) ?? []
-      const own = totalsPerYear.map((t) => {
-        const v = t.get(a.id)
-        return v ? signedBalance(a.type, v.debit, v.credit) : 0
-      })
-
-      const line: ComparisonLine = {
-        id: a.id, depth, code: a.code, name: a.name, type: a.type,
-        isParent: kids.length > 0, amounts: own.slice(), change: 0, changePercent: null
-      }
-      lines.push(line)
-
-      const summed = own.slice()
-      for (const kid of kids) {
-        const kidAmounts = visit(kid, depth + 1)
-        kidAmounts.forEach((v, i) => { summed[i] = (summed[i] ?? 0) + v })
-      }
-
-      line.amounts = summed
-      const latest = summed.at(-1) ?? 0
-      const prior = summed.length > 1 ? (summed.at(-2) ?? 0) : 0
-      line.change = latest - prior
-      line.changePercent = prior === 0 ? null : ((latest - prior) / Math.abs(prior)) * 100
-      return summed
-    }
-
-    const totals = new Array(years.length).fill(0) as number[]
-    for (const root of (byParent.get(null) ?? []).filter((a) => a.type === type)) {
-      visit(root, 0).forEach((v, i) => { totals[i] = (totals[i] ?? 0) + v })
-    }
-
-    return {
-      title,
-      lines: lines.filter((l) => l.amounts.some((v) => v !== 0)),
-      totals
-    }
-  }
+  const section = (title: string, type: AccountType): ComparisonSection =>
+    sectionAcross(title, type, byParent, totalsPerYear)
 
   const income = section('Income', 'revenue')
   const expenses = section('Expenses', 'expense')
@@ -491,4 +505,100 @@ export function buildComparison(
   }
 
   return { years, income, expenses, net, monthly }
+}
+
+// --------------------------------------------------------- months side by side
+export interface MonthWindow {
+  /** 'YYYY-MM', for keys and for picking the window again. */
+  key: string
+  /** 'September 2024', as a heading reads. */
+  label: string
+  /** 'Sep', for a chart axis. */
+  short: string
+  from: string
+  to: string
+}
+
+export interface MonthsReport {
+  months: MonthWindow[]
+  income: ComparisonSection
+  expenses: ComparisonSection
+  /** Net for each month, in the same order. */
+  net: number[]
+  /** The three months added together, which is what a quarter is. */
+  totals: { income: number; expense: number; net: number }
+  /** Bank balance at the close of each month, so a trend is readable. */
+  closingBank: number[]
+}
+
+/** The last day of the month that `ym` ('YYYY-MM') names. */
+function monthEnd(ym: string): string {
+  const [y, m] = ym.split('-').map(Number)
+  const d = new Date(Date.UTC(y as number, m as number, 0))
+  return d.toISOString().slice(0, 10)
+}
+
+function shiftMonth(ym: string, by: number): string {
+  const [y, m] = ym.split('-').map(Number)
+  const d = new Date(Date.UTC(y as number, (m as number) - 1 + by, 1))
+  return d.toISOString().slice(0, 7)
+}
+
+/**
+ * Several months side by side, ending with the one asked for.
+ *
+ * A monthly statement says what happened in one month and a year-on-year page
+ * says what happened across years; neither answers "are we drifting?", which
+ * is the question a committee asks three or four times a year. Three months
+ * beside each other, with the same accounts on the same rows, does.
+ */
+export function buildMonthsReport(db: DB, endMonth: string, count = 3): MonthsReport {
+  const n = Math.max(1, Math.min(24, count))
+  const months: MonthWindow[] = []
+  for (let i = n - 1; i >= 0; i--) {
+    const ym = shiftMonth(endMonth, -i)
+    const from = `${ym}-01`
+    const [y, m] = ym.split('-').map(Number)
+    months.push({
+      key: ym,
+      label: `${MONTH_NAMES[(m as number) - 1]} ${y}`,
+      short: MONTH_SHORT[(m as number) - 1] as string,
+      from,
+      to: monthEnd(ym)
+    })
+  }
+
+  const accounts = listAccounts(db, { includeInactive: true })
+  const byParent = forest(accounts)
+  const perMonth = months.map((w) => accountTotals(db, { from: w.from, to: w.to }))
+
+  const income = sectionAcross('Income', 'revenue', byParent, perMonth)
+  const expenses = sectionAcross('Expenses', 'expense', byParent, perMonth)
+  const net = income.totals.map((v, i) => v - (expenses.totals[i] ?? 0))
+
+  // Where the money actually stood at each month end -- the figure a committee
+  // recognises, and the one that makes a drift obvious.
+  const closingBank = months.map((w) => {
+    const upTo = accountTotals(db, { to: w.to })
+    let total = 0
+    for (const a of accounts) {
+      if (a.type !== 'asset' || a.is_bank !== 1) continue
+      const t = upTo.get(a.id)
+      if (t) total += signedBalance(a.type, t.debit, t.credit)
+    }
+    return total
+  })
+
+  return {
+    months,
+    income,
+    expenses,
+    net,
+    totals: {
+      income: income.totals.reduce((a, v) => a + v, 0),
+      expense: expenses.totals.reduce((a, v) => a + v, 0),
+      net: net.reduce((a, v) => a + v, 0)
+    },
+    closingBank
+  }
 }

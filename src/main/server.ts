@@ -6,8 +6,8 @@ import * as repo from './repo.ts'
 import { createSnapshot, listSnapshots, verifySnapshot } from './backup.ts'
 import { parseCsv, planMemberImport, applyMemberImport } from './import.ts'
 import * as L from './ledger.ts'
-import { buildStatement, buildComparison, nonMemberIncome, fiscalYearStart, fiscalYearEnd }
-  from './reports.ts'
+import { buildStatement, buildComparison, buildMonthsReport, nonMemberIncome,
+  fiscalYearStart, fiscalYearEnd } from './reports.ts'
 import { syncDuesPosting } from './postings.ts'
 import * as fin from './importFinancials.ts'
 import * as auth from './auth.ts'
@@ -409,6 +409,10 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     // empty=1 keeps accounts that never moved, which the printed statement
     // lists so it can be read line against the club's own paperwork.
     ok(res, buildStatement(db, from, to, fiscalStart(), req.query.empty === '1'))
+  })
+  app.get('/api/reports/months', (req, res) => {
+    const end = (req.query.end as string) || new Date().toISOString().slice(0, 7)
+    ok(res, buildMonthsReport(db, end, int(req.query.count, 3)))
   })
   app.get('/api/reports/comparison', (req, res) => {
     const anchor = (req.query.asOf as string) || new Date().toISOString().slice(0, 10)

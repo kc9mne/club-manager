@@ -11,6 +11,7 @@ import Settings from './pages/Settings.tsx'
 import Activity from './pages/Activity.tsx'
 import Money from './pages/Money.tsx'
 import Statement from './pages/Statement.tsx'
+import Months from './pages/Months.tsx'
 import Comparison from './pages/Comparison.tsx'
 import Hours from './pages/Hours.tsx'
 import ImportBooks from './pages/ImportBooks.tsx'
@@ -20,7 +21,7 @@ import SignIn from './pages/SignIn.tsx'
 
 export type Page =
   | 'dashboard' | 'members' | 'dues' | 'money' | 'statement'
-  | 'comparison' | 'hours' | 'import' | 'importbooks' | 'accounts' | 'backup' | 'settings' | 'activity'
+  | 'months' | 'comparison' | 'hours' | 'import' | 'importbooks' | 'accounts' | 'backup' | 'settings' | 'activity'
 
 const NAV: Array<{ id: Page; label: string }> = [
   { id: 'dashboard', label: 'Dashboard' },
@@ -29,6 +30,7 @@ const NAV: Array<{ id: Page; label: string }> = [
   { id: 'hours', label: 'Work hours' },
   { id: 'money', label: 'Money' },
   { id: 'statement', label: 'Monthly statement' },
+  { id: 'months', label: 'Last few months' },
   { id: 'comparison', label: 'Year on year' }
 ]
 
@@ -52,6 +54,7 @@ function visibleTo(who: SignedIn, page: Page): boolean {
     case 'settings':
       return has('admin') || has('books:write')
     case 'statement':
+    case 'months':
     case 'comparison':
       return has('reports:read')
     case 'import':
@@ -179,6 +182,7 @@ export default function App() {
         {page === 'dues' && <Dues termYear={termYear} />}
         {page === 'money' && <Money />}
         {page === 'statement' && <Statement />}
+        {page === 'months' && <Months termYear={termYear} />}
         {page === 'comparison' && <Comparison />}
         {page === 'hours' && <Hours termYear={termYear} />}
         {page === 'importbooks' && <ImportBooks />}

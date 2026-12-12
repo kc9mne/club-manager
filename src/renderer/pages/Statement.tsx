@@ -242,7 +242,9 @@ export default function Statement() {
           {/* Page 1 and page 2 of the printout, in her order. Anything else
               the app has to say follows on page 3. */}
           <PrintBalanceSheet s={s} clubName={clubName} />
-          <PrintProfitLoss s={s} clubName={clubName} />
+          <PrintProfitLoss s={s} clubName={clubName}
+                           monthLabel={monthName(month)}
+                           periodLabel={`January through ${monthName(month)} ${year}`} />
 
           {nmi.data && nmi.data.totalCents > 0 && (
             <div className="card page-three">
@@ -330,7 +332,10 @@ interface SheetRow {
   indent: number
   /** null prints nothing at all, which is what an empty account should do. */
   amount: number | null
+  /** The month column on the profit and loss; the balance sheet has none. */
+  month?: number | null
   dollar: boolean
+  monthDollar?: boolean
   rule?: 'single' | 'double'
   bold?: boolean
 }
@@ -422,8 +427,12 @@ function balanceSheetRows(b: Statement['balanceSheet']): SheetRow[] {
 }
 
 const sheetMoney = (cents: number, dollar: boolean): string => {
-  const n = Math.abs(cents / 100)
-    .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  // Nothing at all in a column that is otherwise in use reads as a dash, not
+  // as 0.00 -- her statements are written that way and it is easier to scan.
+  const n = cents === 0
+    ? '-'
+    : Math.abs(cents / 100)
+      .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   const body = cents < 0 ? `(${n})` : n
   return dollar ? `$  ${body}` : body
 }
@@ -472,38 +481,51 @@ function PrintBalanceSheet({ s, clubName }: { s: Statement; clubName: string }) 
  */
 function profitLossRows(s: Statement): SheetRow[] {
   const rows: SheetRow[] = []
-  let runStart = true
+  // Each column opens with its own dollar sign and gets one again after every
+  // ruled total, so a month that stays empty does not drag the sign down the
+  // year-to-date column with it.
+  let runMonth = true
+  let runYtd = true
   const push = (r: Omit<SheetRow, 'dollar'> & { total?: boolean }): void => {
     const isTotal = r.total === true
-    rows.push({ ...r, dollar: isTotal || runStart })
-    if (r.amount !== null) runStart = isTotal
+    rows.push({ ...r, dollar: isTotal || runYtd, monthDollar: isTotal || runMonth })
+    if (r.amount !== null) runYtd = isTotal
+    if (r.month !== null && r.month !== undefined) runMonth = isTotal
   }
   const heading = (label: string, indent: number, bold = false): void => {
-    rows.push({ key: label + indent, label, indent, amount: null, dollar: false, bold })
+    rows.push({ key: label + indent, label, indent, amount: null, month: null,
+                dollar: false, bold })
   }
   const blank = (key: string): void => {
-    rows.push({ key, label: '', indent: 0, amount: null, dollar: false })
+    rows.push({ key, label: '', indent: 0, amount: null, month: null, dollar: false })
   }
 
   /** Everything flagged fundraising, which is shown on its own below. */
   const sum = (lines: StatementLine[], want: boolean): number => lines
     .filter((l) => l.depth === 0 && l.fundraising === want)
     .reduce((a, l) => a + l.ytd, 0)
+  const sumMonth = (lines: StatementLine[], want: boolean): number => lines
+    .filter((l) => l.depth === 0 && l.fundraising === want)
+    .reduce((a, l) => a + l.period, 0)
 
   const ordinary = (sec: StatementSection, label: string, totalLabel: string,
-                    prefix: string): number => {
+                    prefix: string): { month: number; ytd: number } => {
     heading(label, 1, true)
     let skipping = false
     for (const l of sec.lines) {
       // A flagged group takes its children with it.
       if (l.depth === 0) skipping = l.fundraising
       if (skipping) continue
+      // A row that moved in neither column prints blank in both; one that did
+      // shows a dash where the figure is zero, so the two columns stay legible
+      // against each other.
+      const quiet = l.isParent || (l.period === 0 && l.ytd === 0)
       push({ key: prefix + l.id, label: l.name, indent: 2 + l.depth,
-             amount: l.isParent ? null : (l.ytd || null) })
+             month: quiet ? null : l.period, amount: quiet ? null : l.ytd })
     }
-    const total = sum(sec.lines, false)
+    const total = { month: sumMonth(sec.lines, false), ytd: sum(sec.lines, false) }
     push({ key: prefix + 'total', label: totalLabel, indent: 1,
-           amount: total, rule: 'single', total: true })
+           month: total.month, amount: total.ytd, rule: 'single', total: true })
     return total
   }
 
@@ -511,47 +533,63 @@ function profitLossRows(s: Statement): SheetRow[] {
   blank('g1')
   const expense = ordinary(s.activities.expenses, 'Expenses', 'Total Expenses', 'e')
   blank('g2')
-  push({ key: 'netord', label: 'Net Income', indent: 1, amount: income - expense,
+  push({ key: 'netord', label: 'Net Income', indent: 1,
+         month: income.month - expense.month, amount: income.ytd - expense.ytd,
          total: true })
 
-  const fundIn = sum(s.activities.income.lines, true)
-  const fundOut = sum(s.activities.expenses.lines, true)
-  if (fundIn !== 0 || fundOut !== 0) {
+  const fundIn = { month: sumMonth(s.activities.income.lines, true),
+                   ytd: sum(s.activities.income.lines, true) }
+  const fundOut = { month: sumMonth(s.activities.expenses.lines, true),
+                    ytd: sum(s.activities.expenses.lines, true) }
+  if (fundIn.ytd !== 0 || fundOut.ytd !== 0 || fundIn.month !== 0 || fundOut.month !== 0) {
     blank('g3')
     heading('Special Events', 1)
-    push({ key: 'sei', label: 'Income', indent: 2, amount: fundIn })
-    push({ key: 'sep', label: 'Purchases', indent: 2, amount: fundOut })
+    push({ key: 'sei', label: 'Income', indent: 2, month: fundIn.month, amount: fundIn.ytd })
+    push({ key: 'sep', label: 'Purchases', indent: 2, month: fundOut.month, amount: fundOut.ytd })
     push({ key: 'set', label: 'Total Special Event', indent: 1,
-           amount: fundIn - fundOut, rule: 'single', total: true })
+           month: fundIn.month - fundOut.month, amount: fundIn.ytd - fundOut.ytd,
+           rule: 'single', total: true })
   }
 
   blank('g4')
   push({ key: 'netall', label: 'Total Net Income', indent: 1,
-         amount: income - expense + fundIn - fundOut, rule: 'double', total: true })
+         month: income.month - expense.month + fundIn.month - fundOut.month,
+         amount: income.ytd - expense.ytd + fundIn.ytd - fundOut.ytd,
+         rule: 'double', total: true })
   return rows
 }
 
-function PrintProfitLoss({ s, clubName }: { s: Statement; clubName: string }) {
-  const asOf = new Date(`${s.to}T00:00:00`)
-    .toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
-
+function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
+  s: Statement
+  clubName: string
+  monthLabel: string
+  periodLabel: string
+}) {
   return (
     <div className="print-only qb-sheet">
       <div className="qb-title">
         <div className="club">{clubName}</div>
         <div className="what">Profit &amp; Loss</div>
-        <div className="when">As of {asOf}</div>
+        <div className="when">{periodLabel}</div>
       </div>
 
       <table className="qb">
         <thead>
-          <tr className="qb-colhead"><th /><th className="num">Year to Date</th></tr>
+          <tr className="qb-colhead">
+            <th />
+            <th className="num">{monthLabel}</th>
+            <th className="num">Year to Date</th>
+          </tr>
         </thead>
         <tbody>
           {profitLossRows(s).map((r) => (
             <tr key={r.key} className={r.rule ? `rule-${r.rule}` : (r.label === '' ? 'gap' : undefined)}>
               <td style={{ paddingLeft: r.indent * 18, fontWeight: r.bold ? 700 : 400 }}>
                 {r.label}
+              </td>
+              <td className="num" style={{ fontWeight: r.bold ? 700 : 400 }}>
+                {r.month === null || r.month === undefined
+                  ? '' : sheetMoney(r.month, r.monthDollar === true)}
               </td>
               <td className="num" style={{ fontWeight: r.bold ? 700 : 400 }}>
                 {r.amount === null ? '' : sheetMoney(r.amount, r.dollar)}

@@ -227,7 +227,7 @@ export interface PlannedFinancialEntry {
   description: string
   amountCents: number
   kind: 'income' | 'expense'
-  action: 'post' | 'skip' | 'already'
+  action: 'post' | 'skip' | 'already' | 'changed'
   issues: string[]
 }
 
@@ -259,6 +259,15 @@ export interface Comparison {
   expenses: { title: string; lines: ComparisonLine[]; totals: number[] }
   net: number[]
   monthly: Array<{ month: number; label: string; net: number[]; income: number[]; expense: number[] }>
+}
+
+export interface MonthsReport {
+  months: Array<{ key: string; label: string; short: string; from: string; to: string }>
+  income: { title: string; lines: ComparisonLine[]; totals: number[] }
+  expenses: { title: string; lines: ComparisonLine[]; totals: number[] }
+  net: number[]
+  totals: { income: number; expense: number; net: number }
+  closingBank: number[]
 }
 
 export interface NonMemberIncome {
@@ -343,6 +352,8 @@ export const api = {
     call<Statement>('GET', `/reports/statement${qs({ from, to, empty: includeEmpty ? 1 : undefined })}`),
   comparison: (asOf: string, years = 3) =>
     call<Comparison>('GET', `/reports/comparison${qs({ asOf, years })}`),
+  months: (end: string, count = 3) =>
+    call<MonthsReport>('GET', `/reports/months${qs({ end, count })}`),
   nonMemberIncome: (year: number) => call<NonMemberIncome>('GET', `/reports/nonmember${qs({ year })}`),
   ledgerHealth: () => call<{
     unbalanced: Array<{ id: number; entry_date: string; difference: number }>
