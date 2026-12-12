@@ -111,3 +111,34 @@ export const money = (cents: number | null | undefined): string =>
 export function categoryKey(kind: 'income' | 'expense', header: string): string {
   return `${kind}:${header}`
 }
+
+/**
+ * What the updater is doing, as both sides of the app need to describe it.
+ *
+ * It lives here rather than in the main process because the renderer project
+ * cannot see src/main -- that boundary is the point, and reaching across it
+ * for a type is how it starts to rot.
+ */
+export type UpdateStage =
+  | 'idle'
+  | 'checking'
+  | 'uptodate'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'error'
+  | 'unsupported'
+
+export interface UpdateState {
+  stage: UpdateStage
+  /** The version published on GitHub, once one is known. */
+  version: string | null
+  /** 0-100 while downloading. */
+  percent: number
+  /** What went wrong, in words a treasurer can act on. */
+  message: string | null
+  /** When the last check finished, ISO. */
+  checkedAt: string | null
+  /** The version this copy is. */
+  current: string
+}

@@ -3,10 +3,12 @@ import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { openDatabase, setAuditActor, type DB } from './db/connection.ts'
-import { applyMigrations } from './db/migrate.ts'
+import { applyMigrations, pendingMigrations } from './db/migrate.ts'
 import { MIGRATIONS } from './db/migrations/index.ts'
 import { installAuditTriggers } from './db/audit.ts'
 import { startServer, type ServerHandle } from './server.ts'
+import { initUpdater, stopUpdater, check as checkUpdate, download as downloadUpdate,
+  installNow, updateState } from './updater.ts'
 import { ensureRecoveryCode } from './auth.ts'
 import { writeRecoveryFile } from './recoveryFile.ts'
 import { createSnapshot } from './backup.ts'
@@ -90,8 +92,42 @@ if (!app.requestSingleInstanceLock()) {
   })
 }
 
+/**
+ * A copy of the books put aside before the schema is touched.
+ *
+ * Migrations are additive and run in a transaction, so this is belt and
+ * braces -- but an update can now arrive without anybody choosing the moment,
+ * and "we can go back to five minutes ago" is worth more than the disk space.
+ * Kept separate from the ordinary backups so a run of them cannot age it out.
+ */
+function copyAsideBeforeMigrating(handle: DB, pending: number[]): void {
+  const dir = join(app.getPath('userData'), 'before-update')
+  mkdirSync(dir, { recursive: true })
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const target = join(dir, `clubmanager-before-${pending[0]}-${stamp}.db`)
+  handle.prepare('VACUUM INTO ?').run(target)
+  console.log(`[migrate] copy put aside at ${target} before ${pending.join(', ')}`)
+
+  // Three is enough to get back past a bad release without filling the disk.
+  const old = readdirSync(dir).filter((f) => f.endsWith('.db')).sort()
+  for (const f of old.slice(0, Math.max(0, old.length - 3))) {
+    try { rmSync(join(dir, f), { force: true }) } catch { /* not worth failing over */ }
+  }
+}
+
 function openAndPrepare(): DB {
   const handle = openDatabase(dbPath())
+
+  const pending = pendingMigrations(handle, MIGRATIONS)
+  if (pending.length > 0) {
+    try {
+      copyAsideBeforeMigrating(handle, pending)
+    } catch (e) {
+      // A full disk or a locked folder must not stop the club opening its books.
+      console.error('[migrate] could not put a copy aside:', e)
+    }
+  }
+
   applyMigrations(handle, MIGRATIONS)
   installAuditTriggers(handle)
   setAuditActor(handle, repo.getSettings(handle)['operator_name'] ?? 'Club Officer')
@@ -164,6 +200,10 @@ function buildMenu(): void {
       label: 'Help',
       submenu: [
         {
+          label: 'Check for updates',
+          click: () => { void checkUpdate() }
+        },
+        {
           label: 'Where the club records are kept',
           click: () => { void shell.openPath(app.getPath('userData')) }
         },
@@ -207,6 +247,10 @@ function createWindow(): void {
 
   win.once('ready-to-show', () => win?.show())
   win.on('closed', () => { win = null })
+
+  // Looks for a newer release and reports what it found. Nothing downloads or
+  // installs until she asks for it.
+  initUpdater(win)
 
   // External links open in the real browser, never inside the app window.
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -413,6 +457,11 @@ app.whenReady().then(async () => {
     return { link, folder, inUse }
   })
 
+  ipcMain.handle('bfm:updateState', () => updateState())
+  ipcMain.handle('bfm:checkForUpdate', () => checkUpdate())
+  ipcMain.handle('bfm:downloadUpdate', () => downloadUpdate())
+  ipcMain.handle('bfm:installUpdate', () => { installNow() })
+
   ipcMain.handle('bfm:openPath', (_e, p: string) => shell.openPath(p))
   ipcMain.handle('bfm:revealPath', (_e, p: string) => shell.showItemInFolder(p))
   ipcMain.handle('bfm:setOperator', (_e, name: string) => {
@@ -441,6 +490,7 @@ app.on('before-quit', (e) => {
   if (shuttingDown) return
   e.preventDefault()
   shuttingDown = true
+  stopUpdater()
   if (backupTimer) clearInterval(backupTimer)
   void (async () => {
     try { await snapshotIfConfigured('on quit') } catch { /* never block shutdown */ }

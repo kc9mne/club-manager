@@ -2,6 +2,13 @@ appId: com.clubmanager.app
 productName: Club Manager
 copyright: Club Manager
 
+# Updates are read from this repository's GitHub releases. Nothing is
+# downloaded or installed without the treasurer clicking: see src/main/updater.ts.
+publish:
+  provider: github
+  owner: kc9mne
+  repo: club-manager
+
 directories:
   output: release
   buildResources: assets/brand
@@ -26,6 +33,11 @@ win:
       arch: [x64]
 
 nsis:
+  # The updater reads latest.yml, which names the file with hyphens whatever
+  # the file on disk is called. Spelling it the same way here means the file
+  # uploaded to the release and the file the updater asks for are the same
+  # name -- otherwise the download 404s and the error says nothing useful.
+  artifactName: Club-Manager-Setup-${version}.${ext}
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

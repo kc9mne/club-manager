@@ -39,3 +39,25 @@ export function applyMigrations(db: DB, migrations: Migration[]): { applied: num
     .get() as { v: number }).v
   return { applied, version }
 }
+
+/**
+ * Which migrations a database has not had yet.
+ *
+ * Used to decide whether to put a copy aside before touching the schema: once
+ * updates arrive on their own, a migration can run on a club's live books
+ * without anybody having chosen that moment, and a copy from thirty seconds
+ * earlier is the difference between a bad release and a lost year.
+ */
+export function pendingMigrations(db: DB, migrations: Migration[]): number[] {
+  const exists = db.prepare(
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migration'`
+  ).get()
+  if (!exists) return migrations.map((m) => m.version).sort((a, b) => a - b)
+
+  const done = new Set(
+    (db.prepare('SELECT version FROM schema_migration').all() as Array<{ version: number }>)
+      .map((r) => r.version)
+  )
+  return migrations.filter((m) => !done.has(m.version))
+    .map((m) => m.version).sort((a, b) => a - b)
+}

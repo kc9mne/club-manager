@@ -1,6 +1,7 @@
 import type {
   AuditEntry, Household, Member, MemberRow, Membership, MembershipType, WorkHourEntry
 } from '../shared/types'
+import type { UpdateState } from '../shared/types.ts'
 
 export interface BfmBridge {
   config(): Promise<{ apiBase: string; token: string; dataDir: string; portable: boolean }>
@@ -13,6 +14,11 @@ export interface BfmBridge {
   chooseWorkbook(): Promise<WorkbookReading | null>
   addClubShortcut(clubName: string):
     Promise<{ link: string; folder: string; inUse: boolean } | { error: string } | null>
+  updateState(): Promise<UpdateState>
+  checkForUpdate(): Promise<UpdateState>
+  downloadUpdate(): Promise<UpdateState>
+  installUpdate(): Promise<void>
+  onUpdateState(fn: (s: UpdateState) => void): () => void
   openPath(path: string): Promise<void>
   revealPath(path: string): Promise<void>
   setOperator(name: string): Promise<void>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { api, info, type Account, type Role } from '../api.ts'
 import { Chip, ErrorBar, Field, MoneyInput, Notice, fmtDate, fmtMoney, useAsync } from '../components/ui.tsx'
+import { UpdatePanel } from '../components/UpdateNotice.tsx'
 import type { MembershipType } from '../../shared/types'
 
 export default function Settings({ settings, onSaved }: {
@@ -119,6 +120,7 @@ export default function Settings({ settings, onSaved }: {
       </div>
 
       <People />
+      <UpdatePanel />
       <RecoveryCode />
       <AnotherClub />
 
