@@ -297,6 +297,12 @@ function TransactionDrawer({ draft, setDraft, accounts, banks, onClose, onSaved,
     setDraft((d) => (d ? { ...d, [k]: v } : d))
 
   const options = useMemo(() => categoryOptions(accounts, draft.kind), [accounts, draft.kind])
+  const floatAccount = useMemo(() => accounts.find((a) => a.startup_funds === 1), [accounts])
+  const floatName = floatAccount ? `${floatAccount.code} - ${floatAccount.name}` : ''
+  const floatOut = useAsync(
+    () => (floatAccount ? api.accountBalance(floatAccount.id) : Promise.resolve(0)),
+    [floatAccount?.id]
+  ).data ?? 0
   const allocated = draft.splits.reduce((a, s) => a + s.cents, 0)
   const remaining = draft.amount - allocated
   const isTransfer = draft.kind === 'transfer'
@@ -431,6 +437,17 @@ function TransactionDrawer({ draft, setDraft, accounts, banks, onClose, onSaved,
             Split it across as many categories as you need. A refund or correction can be entered
             as a negative amount.
           </p>
+
+          {/* The question she had to ask: having taken a float out, how does it
+              get back? It comes back inside the takings, as a line of its own.
+              Saying so here beats saying it once in an email. */}
+          {draft.kind === 'in' && floatOut > 0 && (
+            <Notice kind="info" title={`${fmtMoney(floatOut)} of startup funds is still out`}>
+              If part of this deposit is that change float coming back, add a line for it against{' '}
+              <strong>{floatName}</strong> and put the takings on their own line. That returns the
+              float and keeps the income figure to what was actually taken.
+            </Notice>
+          )}
 
           {draft.splits.map((s, i) => (
             <div key={s.key} className="row" style={{ marginBottom: 8, alignItems: 'flex-start' }}>

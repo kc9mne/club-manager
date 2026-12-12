@@ -361,6 +361,8 @@ export const api = {
     call<Statement>('GET', `/reports/statement${qs({ from, to, empty: includeEmpty ? 1 : undefined })}`),
   comparison: (asOf: string, years = 3) =>
     call<Comparison>('GET', `/reports/comparison${qs({ asOf, years })}`),
+  accountBalance: (id: number) =>
+    call<{ cents: number }>('GET', `/accounts/${id}/balance`).then((r) => r.cents),
   months: (end: string, count = 3) =>
     call<MonthsReport>('GET', `/reports/months${qs({ end, count })}`),
   nonMemberIncome: (year: number) => call<NonMemberIncome>('GET', `/reports/nonmember${qs({ year })}`),

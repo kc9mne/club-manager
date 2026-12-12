@@ -410,6 +410,17 @@ export function buildApp(db: DB, token: string, opts: AppOptions = {}): Express 
     // lists so it can be read line against the club's own paperwork.
     ok(res, buildStatement(db, from, to, fiscalStart(), req.query.empty === '1'))
   })
+  /** One account's balance as at today: the drawer asks for the event float. */
+  app.get('/api/accounts/:id/balance', requires('reports:read'), (req, res) => {
+    const totals = L.accountTotals(db, {})
+    const id = int(req.params.id)
+    const acc = L.getAccount(db, id)
+    const t = totals.get(id)
+    ok(res, {
+      cents: acc && t ? L.signedBalance(acc.type, t.debit, t.credit) : 0
+    })
+  })
+
   app.get('/api/reports/months', (req, res) => {
     const end = (req.query.end as string) || new Date().toISOString().slice(0, 7)
     ok(res, buildMonthsReport(db, end, int(req.query.count, 3)))
