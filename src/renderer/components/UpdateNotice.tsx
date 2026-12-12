@@ -117,8 +117,6 @@ export function UpdatePanel() {
         on its own.
       </p>
 
-      <UpdateNotice />
-
       <div className="row">
         <button disabled={busy || s?.stage === 'unsupported'} onClick={() => void look()}>
           {busy ? 'Looking...' : 'Check for updates now'}

@@ -201,7 +201,43 @@ function buildMenu(): void {
       submenu: [
         {
           label: 'Check for updates',
-          click: () => { void checkUpdate() }
+          // Says what it found. A menu item that starts something invisible
+          // and reports nothing reads as a broken menu item, which is how
+          // this one was first described.
+          click: () => {
+            void (async () => {
+              const before = updateState()
+              if (before.stage === 'unsupported') {
+                await dialog.showMessageBox(win!, {
+                  type: 'info', title: 'Updates',
+                  message: 'Updates only work in an installed copy.',
+                  detail: before.message ?? ''
+                })
+                return
+              }
+              const s = await checkUpdate()
+              const say = s.stage === 'available' || s.stage === 'ready'
+                ? {
+                    type: 'info' as const,
+                    message: `Version ${s.version} is available.`,
+                    detail: 'This copy is ' + s.current + '. Close this and you will '
+                      + 'see it offered at the top of the window, with a button to '
+                      + 'download it. Nothing installs until you say so.'
+                  }
+                : s.stage === 'downloading'
+                  ? { type: 'info' as const,
+                      message: `Downloading version ${s.version}.`,
+                      detail: `${s.percent}% done.` }
+                  : s.stage === 'error'
+                    ? { type: 'warning' as const,
+                        message: 'Could not check for updates.',
+                        detail: (s.message ?? '') + ' This does not affect the club records.' }
+                    : { type: 'info' as const,
+                        message: 'This is the newest version.',
+                        detail: `Club Manager ${s.current}.` }
+              await dialog.showMessageBox(win!, { title: 'Updates', ...say })
+            })()
+          }
         },
         {
           label: 'Where the club records are kept',

@@ -68,8 +68,22 @@ export function initUpdater(window: BrowserWindow): void {
 
   void (async () => {
     try {
+      // electron-updater is CommonJS. Depending on how the main process is
+      // bundled, the dynamic import gives either the module or an interop
+      // wrapper with everything under .default -- and in development this
+      // whole branch is skipped, so a wrong guess here shows up only in a
+      // packaged build. Take whichever one actually has it.
       const mod = await import('electron-updater')
-      updater = mod.autoUpdater
+      const found = (mod as { autoUpdater?: Updater }).autoUpdater
+        ?? (mod as unknown as { default?: { autoUpdater?: Updater } }).default?.autoUpdater
+      if (!found) {
+        publish({
+          stage: 'error',
+          message: 'The update component did not load. Reinstalling Club Manager will fix it.'
+        })
+        return
+      }
+      updater = found
 
       // Nothing happens without a click: no silent download, no install on quit.
       updater.autoDownload = false

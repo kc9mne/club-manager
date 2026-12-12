@@ -12,6 +12,7 @@ import Activity from './pages/Activity.tsx'
 import Money from './pages/Money.tsx'
 import Statement from './pages/Statement.tsx'
 import Months from './pages/Months.tsx'
+import UpdateNotice from './components/UpdateNotice.tsx'
 import Comparison from './pages/Comparison.tsx'
 import Hours from './pages/Hours.tsx'
 import ImportBooks from './pages/ImportBooks.tsx'
@@ -177,6 +178,9 @@ export default function App() {
       </nav>
 
       <main className="main">
+        {/* Wherever she is: an update she has not taken is worth seeing, and
+            the one time it mattered a fixed bug sat unreached for weeks. */}
+        <UpdateNotice />
         {page === 'dashboard' && <Dashboard termYear={termYear} settings={settings.data} onGo={setPage} />}
         {page === 'members' && <Members termYear={termYear} />}
         {page === 'dues' && <Dues termYear={termYear} />}

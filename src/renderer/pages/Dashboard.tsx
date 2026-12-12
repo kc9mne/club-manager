@@ -1,5 +1,4 @@
 import React from 'react'
-import UpdateNotice from '../components/UpdateNotice.tsx'
 import { api } from '../api.ts'
 import { Chip, ErrorBar, Notice, fmtDateTime, fmtMoney, useAsync } from '../components/ui.tsx'
 import type { Page } from '../App.tsx'
@@ -55,8 +54,6 @@ export default function Dashboard({ termYear, settings, onGo }: {
           few seconds and it is the difference between a bad afternoon and a lost year.
         </Notice>
       )}
-
-      <UpdateNotice compact />
 
       {settings['backup_dir'] && backupStale && (
         <Notice kind="warn" title="Backups are out of date">
