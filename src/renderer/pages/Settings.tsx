@@ -768,7 +768,7 @@ function AnotherClub() {
         <div style={{ flex: 1, minWidth: 200 }}>
           <label>The other club&rsquo;s name</label>
           <input value={name} onChange={(e) => setName(e.target.value)}
-                 placeholder="e.g. Riverbend Rod and Gun" />
+                 placeholder="e.g. Riverbend Rod &amp; Gun Club" />
         </div>
         <button className="btn-primary" disabled={!name.trim() || busy}
                 onClick={() => void make()}>

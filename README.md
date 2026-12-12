@@ -156,9 +156,10 @@ them, and each one is a way to get the basics wrong.
 Events and shoots, fundraisers and the year-end raffle register, bank
 reconciliation against a statement, and the year-end reporting pack.
 
-For Riverbend Rod and Gun specifically: the IRS Business Master File lists them
-(EIN 00-0000000) as a **501(c)(7)**, not a 501(c)(3). That changes whether
-donations are deductible, how member versus non-member income must be tracked,
-and whether the club qualifies for a Wisconsin raffle licence in its own right.
-A (c)(7) club alongside a separate (c)(3) foundation would explain it — the
-`entity` table handles either. Their treasurer is confirming.
+One thing worth checking for any club adopting this: whether the IRS Business
+Master File actually lists it as the kind of exempt organisation it believes it
+is. A 501(c)(7) social club and a 501(c)(3) charity differ on whether donations
+are deductible, on how member versus non-member income has to be tracked, and
+on whether the club can hold a raffle licence in its own right. A (c)(7) club
+alongside a separate (c)(3) foundation is a common arrangement; the `entity`
+table handles either.
