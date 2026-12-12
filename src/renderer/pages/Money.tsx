@@ -82,6 +82,7 @@ export default function Money() {
   const [bankId, setBankId] = useState<number | ''>('')
   const active = bankId === '' ? banks[0]?.id : bankId
 
+  const [query, setQuery] = useState('')
   const rows = useAsync(
     () => (active ? api.register(active) : Promise.resolve([] as RegisterRow[])),
     [active]
@@ -110,6 +111,33 @@ export default function Money() {
       setSaving(false)
     }
   }
+
+  /**
+   * The register, newest at the top.
+   *
+   * The running balance is still worked out oldest to newest on the way in --
+   * only the order it is shown in changes, so each row still says what the
+   * account held after that transaction, and the balance she wants is the
+   * first one she sees rather than the one at the bottom of a year.
+   */
+  const visible = useMemo(() => {
+    const all = rows.data ?? []
+    const q = query.trim().toLowerCase()
+    const matching = q === ''
+      ? all
+      : all.filter((r) => {
+        // Amounts are matched on the figure as it is written, so "1,250" and
+        // "1250" both find it, and so does a bare "250".
+        const money = (c: number): string =>
+          c ? `${(c / 100).toFixed(2)} ${fmtMoney(c)}` : ''
+        return [
+          r.payee, r.memo, r.reference, r.other_accounts,
+          r.entry_date, fmtDate(r.entry_date),
+          money(r.debit_cents), money(r.credit_cents)
+        ].some((f) => String(f ?? '').toLowerCase().includes(q))
+      })
+    return [...matching].reverse()
+  }, [rows.data, query])
 
   const balance = rows.data?.length ? rows.data[rows.data.length - 1]!.running_cents : 0
   const uncleared = (rows.data ?? []).filter((r) => !r.cleared_on).length
@@ -203,25 +231,50 @@ export default function Money() {
         </div>
       </div>
 
-      {banks.length > 1 && (
-        <div className="card card-tight">
-          <div className="row">
-            <label style={{ margin: 0 }}>Account</label>
-            <select value={active ?? ''} onChange={(e) => setBankId(Number(e.target.value))}
-                    style={{ width: 260 }}>
-              {banks.map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
-            </select>
-          </div>
+      <div className="card card-tight no-print">
+        <div className="row">
+          {banks.length > 1 && (
+            <>
+              <label style={{ margin: 0 }}>Account</label>
+              <select value={active ?? ''} onChange={(e) => setBankId(Number(e.target.value))}
+                      style={{ width: 240 }}>
+                {banks.map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
+              </select>
+            </>
+          )}
+          <label style={{ margin: 0 }}>Find</label>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} style={{ flex: 1, minWidth: 180 }}
+                 placeholder="A name, a note, a cheque number, a category, an amount" />
+          {query !== '' && (
+            <>
+              <button onClick={() => setQuery('')}>Clear</button>
+              <span className="muted small">
+                {visible.length} of {(rows.data ?? []).length}
+              </span>
+            </>
+          )}
         </div>
-      )}
+      </div>
 
       <div className="card">
         {rows.loading ? (
           <p className="muted">Loading...</p>
-        ) : (rows.data ?? []).length === 0 ? (
-          <Empty title="Nothing recorded yet">
-            <p className="muted">Record the club's first deposit or payment to get started.</p>
-          </Empty>
+        ) : visible.length === 0 ? (
+          // A search that finds nothing is not an empty register, and saying
+          // "record the club's first deposit" to someone with four years of
+          // books reads as though something has been lost.
+          query.trim() !== '' ? (
+            <Empty title={`Nothing matches "${query.trim()}"`}>
+              <p className="muted">
+                Try part of a name, a note, a cheque number, a category or an amount.{' '}
+                <button className="btn-link" onClick={() => setQuery('')}>Show everything</button>
+              </p>
+            </Empty>
+          ) : (
+            <Empty title="Nothing recorded yet">
+              <p className="muted">Record the club's first deposit or payment to get started.</p>
+            </Empty>
+          )
         ) : (
           <div className="table-wrap">
             <table>
@@ -238,13 +291,17 @@ export default function Money() {
                 </tr>
               </thead>
               <tbody>
-                {rows.data!.map((r) => (
+                {visible.map((r) => (
                   <tr key={r.line_id}>
                     <td className="nowrap small" style={{ cursor: 'pointer' }}
                         onClick={() => void openEdit(r)}>{fmtDate(r.entry_date)}</td>
                     <td style={{ cursor: 'pointer' }} onClick={() => void openEdit(r)}>
                       <strong>{r.payee || r.memo || '--'}</strong>
-                      {r.payee && r.memo && <div className="muted small">{r.memo}</div>}
+                      {/* Imports often carry the same text as both, and printing
+                          it twice makes the register look like a duplicate. */}
+                      {r.payee && r.memo && r.memo.trim() !== r.payee.trim() && (
+                        <div className="muted small">{r.memo}</div>
+                      )}
                       {r.source === 'dues' && <> <Chip kind="mute">from dues</Chip></>}
                     </td>
                     <td className="small muted">{r.other_accounts ?? '--'}</td>
