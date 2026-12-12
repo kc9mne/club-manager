@@ -77,7 +77,7 @@ const incomeSheet: F.RawSheet = {
     [d('2025-01-16'), null, d('2025-01-17'), 75, '✓', 'A Member -Venmo',
       null, null, 75, null, null, 75],
     // the real sheet's negative adjustment: 30 + 75 - 2 = 103
-    [d('2025-04-17'), null, null, 103, '✓', 'Jane Novak -Venmo',
+    [d('2025-04-17'), null, null, 103, '✓', 'B Member -Venmo',
       30, null, 75, -2, null, 103],
     [null, 0, 'April Totals', 103, null, null, 30, 0, 75, -2, null, 103]
   ]
@@ -112,7 +112,7 @@ test('the columns either side of the categories are identified', () => {
 
 test('a sheet that is not a register is left alone', () => {
   const reading = F.readWorkbook([
-    { name: 'Mar 2025 Stmt (3)', rows: [['Riverbend Sportsmen'], ['Balance Sheet'], ['ASSETS']] }
+    { name: 'Mar 2025 Stmt (3)', rows: [['A Club'], ['Balance Sheet'], ['ASSETS']] }
   ])
   assert.deepEqual(reading.layouts, [])
   assert.deepEqual(reading.skipped, ['Mar 2025 Stmt (3)'])
@@ -141,10 +141,10 @@ test('a row carries its payee, reference, note and tick', () => {
 
 test('a negative adjustment is kept, and the row still adds up', () => {
   const { rows } = F.readWorkbook([incomeSheet])
-  const sara = rows.find((r) => r.note?.startsWith('Sara'))!
-  assert.equal(sara.statedCents, 10300)
-  assert.equal(sara.splitCents, 10300, '3000 + 7500 - 200')
-  assert.deepEqual(sara.splits, [
+  const adjusted = rows.find((r) => r.note?.startsWith('B Member'))!
+  assert.equal(adjusted.statedCents, 10300)
+  assert.equal(adjusted.splitCents, 10300, '3000 + 7500 - 200')
+  assert.deepEqual(adjusted.splits, [
     { header: 'Ammunition', cents: 3000 },
     { header: 'Family', cents: 7500 },
     { header: 'Member Fees', cents: -200 }

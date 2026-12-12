@@ -12,7 +12,7 @@
 --
 -- Read that way it answers a question the combined figure hides: whether
 -- the club covers its own running costs, or whether the fundraiser is
--- quietly paying for them. For Riverbend in 2025 it was the fundraiser.
+-- quietly paying for them. For one club we looked at, it was the fundraiser.
 --
 -- The flag is inherited: marking a parent marks everything beneath it.
 
