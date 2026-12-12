@@ -139,3 +139,48 @@ test('the float never counts towards the non-member income test', () => {
     assert.equal(other.activities.income.total.period, 800000)
   })
 })
+
+test('two separate deposits land exactly where one split deposit does', () => {
+  // She enters the float back and the takings as two entries on the register
+  // rather than one deposit split in two. The bank sees the same money, the
+  // income is the same, and the float clears either way -- so there is no
+  // reason to make her change how she works.
+  const split = withDb((db) => {
+    takeFloat(db, '2026-10-04', 30000)
+    depositTakings(db, '2026-10-06', 800000, 30000)
+    const s = buildStatement(db, '2026-01-01', '2026-12-31')
+    const reg = L.register(db, BANK)
+    return {
+      income: s.activities.income.total.period,
+      expenses: s.activities.expenses.total.period,
+      bank: reg.at(-1)?.running_cents ?? 0,
+      float: s.balanceSheet.assets.lines.find((l) => l.startupFunds)?.closing ?? 0,
+      balances: s.balanceSheet.balances
+    }
+  })
+
+  const twoEntries = withDb((db) => {
+    takeFloat(db, '2026-10-04', 30000)
+    // The float coming home, on its own line of the register.
+    L.postEntry(db, { entry_date: '2026-10-06', memo: 'Startup funds back', lines: [
+      { account_id: BANK, debit_cents: 30000 }, { account_id: FLOAT, credit_cents: 30000 }] })
+    // And the takings, on theirs.
+    L.postEntry(db, { entry_date: '2026-10-06', memo: 'Brat stand takings', lines: [
+      { account_id: BANK, debit_cents: 800000 }, { account_id: BRAT, credit_cents: 800000 }] })
+    const s = buildStatement(db, '2026-01-01', '2026-12-31')
+    const reg = L.register(db, BANK)
+    return {
+      income: s.activities.income.total.period,
+      expenses: s.activities.expenses.total.period,
+      bank: reg.at(-1)?.running_cents ?? 0,
+      float: s.balanceSheet.assets.lines.find((l) => l.startupFunds)?.closing ?? 0,
+      balances: s.balanceSheet.balances
+    }
+  })
+
+  assert.deepEqual(twoEntries, split)
+  assert.equal(twoEntries.income, 800000, 'the takings, not the gross')
+  assert.equal(twoEntries.float, 0, 'the float came home')
+  // 300 out, then 300 and 8,000 back: the club is 8,000 better off.
+  assert.equal(twoEntries.bank, 800000)
+})

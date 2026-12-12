@@ -443,9 +443,10 @@ function TransactionDrawer({ draft, setDraft, accounts, banks, onClose, onSaved,
               Saying so here beats saying it once in an email. */}
           {draft.kind === 'in' && floatOut > 0 && (
             <Notice kind="info" title={`${fmtMoney(floatOut)} of startup funds is still out`}>
-              If part of this deposit is that change float coming back, add a line for it against{' '}
-              <strong>{floatName}</strong> and put the takings on their own line. That returns the
-              float and keeps the income figure to what was actually taken.
+              When it comes back, record it against <strong>{floatName}</strong> rather than as
+              income &mdash; either as a line on this deposit, or as a deposit of its own. Either
+              way returns the float and keeps the income figure to what was really taken. Whichever
+              matches the bank statement is the one to use.
             </Notice>
           )}
 
