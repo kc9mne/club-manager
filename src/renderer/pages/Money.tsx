@@ -79,8 +79,27 @@ export default function Money() {
     () => (accounts.data ?? []).filter((a) => a.is_bank === 1),
     [accounts.data]
   )
+  /**
+   * Everything else, so "what went through Ammunition this year" is a question
+   * this page can answer. Only a bank account has a statement to reconcile
+   * against or transactions to record into, so those parts go away when one of
+   * these is picked and the page becomes a log.
+   */
+  const others = useMemo(
+    () => (accounts.data ?? []).filter((a) => a.is_bank === 0),
+    [accounts.data]
+  )
   const [bankId, setBankId] = useState<number | ''>('')
   const active = bankId === '' ? banks[0]?.id : bankId
+  const activeAccount = useMemo(
+    () => (accounts.data ?? []).find((a) => a.id === active),
+    [accounts.data, active]
+  )
+  const isBank = activeAccount?.is_bank === 1
+  // Income, what the club owes and what it has put by all run the other way up:
+  // a credit is a plus. Assets and costs run the way a bank does.
+  const accountSign = activeAccount
+    && ['revenue', 'liability', 'net_assets'].includes(activeAccount.type) ? -1 : 1
 
   const [query, setQuery] = useState('')
   const rows = useAsync(
@@ -94,7 +113,7 @@ export default function Money() {
   const [saved, setSaved] = useState<string | null>(null)
 
   const clubName = settings.data?.['club_name'] || 'Club'
-  const accountName = banks.find((b) => b.id === active)?.name ?? 'Account'
+  const accountName = activeAccount?.name ?? 'Account'
 
   const savePdf = async () => {
     setSaving(true)
@@ -175,15 +194,20 @@ export default function Money() {
         <div>
           <h1>Money</h1>
           <p className="lede">
-            The club's bank register. Record what came in and what went out; the double-entry
-            bookkeeping happens behind the scenes.
+            {isBank
+              ? `The club's bank register. Record what came in and what went out; the double-entry
+                 bookkeeping happens behind the scenes.`
+              : `Everything that went through this account. Transactions are recorded and changed
+                 from the bank account they passed through, so this is a log to read, not to edit.`}
           </p>
         </div>
         <div className="row">
-          <button className="btn-primary" disabled={!active}
-                  onClick={() => { setError(null); setDraft(emptyDraft(active ?? '')) }}>
-            Record a transaction
-          </button>
+          {isBank && (
+            <button className="btn-primary" disabled={!active}
+                    onClick={() => { setError(null); setDraft(emptyDraft(active ?? '')) }}>
+              Record a transaction
+            </button>
+          )}
           <button disabled={!active || saving} onClick={() => void savePdf()}>
             {saving ? 'Making the PDF...' : 'Save as PDF'}
           </button>
@@ -218,30 +242,39 @@ export default function Money() {
         <div className="card stat">
           <span className="k">Balance</span>
           <span className="n">{fmtMoney(balance)}</span>
-          <span className="sub">{banks.find((b) => b.id === active)?.name ?? '--'}</span>
+          <span className="sub">{activeAccount?.name ?? '--'}</span>
         </div>
         <div className="card stat">
           <span className="k">Transactions</span>
           <span className="n">{rows.data?.length ?? 0}</span>
         </div>
-        <div className="card stat">
-          <span className="k">Not yet cleared</span>
-          <span className="n">{uncleared}</span>
-          <span className="sub">tick them off against the statement</span>
-        </div>
+        {isBank ? (
+          <div className="card stat">
+            <span className="k">Not yet cleared</span>
+            <span className="n">{uncleared}</span>
+            <span className="sub">tick them off against the statement</span>
+          </div>
+        ) : (
+          <div className="card stat">
+            <span className="k">Account</span>
+            <span className="n mono" style={{ fontSize: 22 }}>{activeAccount?.code ?? '--'}</span>
+            <span className="sub">a log, not a bank register</span>
+          </div>
+        )}
       </div>
 
       <div className="card card-tight no-print">
         <div className="row">
-          {banks.length > 1 && (
-            <>
-              <label style={{ margin: 0 }}>Account</label>
-              <select value={active ?? ''} onChange={(e) => setBankId(Number(e.target.value))}
-                      style={{ width: 240 }}>
-                {banks.map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
-              </select>
-            </>
-          )}
+          <label style={{ margin: 0 }}>Account</label>
+          <select value={active ?? ''} onChange={(e) => setBankId(Number(e.target.value))}
+                  style={{ width: 280 }}>
+            <optgroup label="Bank and cash">
+              {banks.map((b) => <option key={b.id} value={b.id}>{b.code} - {b.name}</option>)}
+            </optgroup>
+            <optgroup label="Everything else">
+              {others.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
+            </optgroup>
+          </select>
           <label style={{ margin: 0 }}>Find</label>
           <input value={query} onChange={(e) => setQuery(e.target.value)} style={{ flex: 1, minWidth: 180 }}
                  placeholder="A name, a note, a cheque number, a category, an amount" />
@@ -284,18 +317,25 @@ export default function Money() {
                   <th>Who / what</th>
                   <th>Category</th>
                   <th style={{ width: 70 }}>Ref</th>
-                  <th className="num" style={{ width: 95 }}>In</th>
-                  <th className="num" style={{ width: 95 }}>Out</th>
+                  {isBank ? (
+                    <>
+                      <th className="num" style={{ width: 95 }}>In</th>
+                      <th className="num" style={{ width: 95 }}>Out</th>
+                    </>
+                  ) : (
+                    <th className="num" style={{ width: 110 }}>Amount</th>
+                  )}
                   <th className="num" style={{ width: 105 }}>Balance</th>
-                  <th style={{ width: 44 }}>Clr</th>
+                  {isBank && <th style={{ width: 44 }}>Clr</th>}
                 </tr>
               </thead>
               <tbody>
                 {visible.map((r) => (
                   <tr key={r.line_id}>
-                    <td className="nowrap small" style={{ cursor: 'pointer' }}
-                        onClick={() => void openEdit(r)}>{fmtDate(r.entry_date)}</td>
-                    <td style={{ cursor: 'pointer' }} onClick={() => void openEdit(r)}>
+                    <td className="nowrap small" style={{ cursor: isBank ? 'pointer' : 'default' }}
+                        onClick={() => { if (isBank) void openEdit(r) }}>{fmtDate(r.entry_date)}</td>
+                    <td style={{ cursor: isBank ? 'pointer' : 'default' }}
+                        onClick={() => { if (isBank) void openEdit(r) }}>
                       <strong>{r.payee || r.memo || '--'}</strong>
                       {/* Imports often carry the same text as both, and printing
                           it twice makes the register look like a duplicate. */}
@@ -306,9 +346,16 @@ export default function Money() {
                     </td>
                     <td className="small muted">{r.other_accounts ?? '--'}</td>
                     <td className="small mono">{r.reference ?? ''}</td>
-                    <td className="num">{r.debit_cents ? fmtMoney(r.debit_cents) : ''}</td>
-                    <td className="num">{r.credit_cents ? fmtMoney(r.credit_cents) : ''}</td>
+                    {isBank ? (
+                      <>
+                        <td className="num">{r.debit_cents ? fmtMoney(r.debit_cents) : ''}</td>
+                        <td className="num">{r.credit_cents ? fmtMoney(r.credit_cents) : ''}</td>
+                      </>
+                    ) : (
+                      <td className="num">{fmtMoney(accountSign * (r.debit_cents - r.credit_cents))}</td>
+                    )}
                     <td className="num">{fmtMoney(r.running_cents)}</td>
+                    {isBank && (
                     <td>
                       <input type="checkbox" style={{ width: 'auto' }} checked={!!r.cleared_on}
                              title={r.cleared_on ? `Cleared ${fmtDate(r.cleared_on)}` : 'Not cleared'}
@@ -316,6 +363,7 @@ export default function Money() {
                                .setCleared(r.line_id, e.target.checked ? today() : null)
                                .then(() => rows.reload())} />
                     </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
