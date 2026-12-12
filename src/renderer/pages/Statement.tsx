@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { api, type Statement, type StatementLine, type StatementSection } from '../api.ts'
-import { Chip, ErrorBar, Notice, fmtMoney, useAsync } from '../components/ui.tsx'
+import { Chip, Drawer, ErrorBar, Notice, fmtDate, fmtMoney, useAsync } from '../components/ui.tsx'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December']
@@ -10,7 +10,11 @@ const monthName = (m: number): string => MONTHS[m] ?? ''
 const lastDay = (year: number, month: number): string =>
   new Date(Date.UTC(year, month + 1, 0)).toISOString().slice(0, 10)
 
-function Section({ section, showYtd }: { section: StatementSection; showYtd: boolean }) {
+function Section({ section, showYtd, onPick }: {
+  section: StatementSection
+  showYtd: boolean
+  onPick: (l: StatementLine) => void
+}) {
   if (section.lines.length === 0) {
     return (
       <>
@@ -27,7 +31,9 @@ function Section({ section, showYtd }: { section: StatementSection; showYtd: boo
         // them all; on screen an account that never moved is still noise.
         .filter((l) => l.opening !== 0 || l.period !== 0 || l.closing !== 0 || l.ytd !== 0)
         .map((l: StatementLine) => (
-        <tr key={l.id}>
+        <tr key={l.id} className="pickable" style={{ cursor: 'pointer' }}
+            title="Show the transactions behind this figure"
+            onClick={() => onPick(l)}>
           <td style={{ paddingLeft: 10 + l.depth * 20, fontWeight: l.isParent ? 600 : 400 }}>
             <span className="muted mono small">{l.code}</span>&nbsp; {l.name}
           </td>
@@ -58,6 +64,7 @@ export default function Statement() {
 
   const settings = useAsync(() => api.getSettings(), [])
   const clubName = settings.data?.['club_name'] || 'Club'
+  const [drill, setDrill] = useState<StatementLine | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState<string | null>(null)
 
@@ -157,9 +164,9 @@ export default function Statement() {
                 </tr>
               </thead>
               <tbody>
-                <Section section={s.activities.income} showYtd />
+                <Section section={s.activities.income} showYtd onPick={setDrill} />
                 <tr><td colSpan={5} style={{ height: 10, border: 0 }} /></tr>
-                <Section section={s.activities.expenses} showYtd />
+                <Section section={s.activities.expenses} showYtd onPick={setDrill} />
                 <tr style={{ borderTop: '3px double var(--ink)' }}>
                   <td><strong>Net income or (loss)</strong></td>
                   <td className="num"><strong>{fmtMoney(s.activities.net.opening)}</strong></td>
@@ -187,15 +194,15 @@ export default function Statement() {
                 </tr>
               </thead>
               <tbody>
-                <Section section={s.balanceSheet.assets} showYtd={false} />
+                <Section section={s.balanceSheet.assets} showYtd={false} onPick={setDrill} />
                 <tr><td colSpan={4} style={{ height: 10, border: 0 }} /></tr>
                 {s.balanceSheet.liabilities.lines.length > 0 && (
                   <>
-                    <Section section={s.balanceSheet.liabilities} showYtd={false} />
+                    <Section section={s.balanceSheet.liabilities} showYtd={false} onPick={setDrill} />
                     <tr><td colSpan={4} style={{ height: 10, border: 0 }} /></tr>
                   </>
                 )}
-                <Section section={s.balanceSheet.equity} showYtd={false} />
+                <Section section={s.balanceSheet.equity} showYtd={false} onPick={setDrill} />
                 {s.balanceSheet.retainedEarnings !== 0 && (
                   <tr>
                     <td style={{ paddingLeft: 10 }}>
@@ -245,6 +252,11 @@ export default function Statement() {
           <PrintProfitLoss s={s} clubName={clubName}
                            monthLabel={monthName(month)}
                            periodLabel={`January through ${monthName(month)} ${year}`} />
+
+          {drill && (
+            <AccountActivity line={drill} yearStart={s.yearStart} to={to}
+                             onClose={() => setDrill(null)} />
+          )}
 
           {nmi.data && nmi.data.totalCents > 0 && (
             <div className="card page-three">
@@ -682,5 +694,98 @@ function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
         </p>
       )}
     </div>
+  )
+}
+
+/**
+ * The transactions behind one figure on the statement.
+ *
+ * Seeing "Food Stand $30.00" and having no way to ask where it came from is
+ * the moment a treasurer stops trusting a report. Clicking the line answers
+ * it without leaving the page she is reading.
+ */
+function AccountActivity({ line, yearStart, to, onClose }: {
+  line: StatementLine
+  yearStart: string
+  to: string
+  onClose: () => void
+}) {
+  /**
+   * The range that explains the figure she clicked.
+   *
+   * Clicking a row that reads $30 and being told nothing happened is worse
+   * than no drill-down at all -- and that is what the month alone gives,
+   * because the figure she is looking at is usually the year-to-date or the
+   * closing one. Income and expenses run from the start of the financial
+   * year; a balance sheet account is cumulative, so it runs from the
+   * beginning.
+   */
+  const isPL = line.type === 'revenue' || line.type === 'expense'
+  const from = isPL ? yearStart : undefined
+  const rows = useAsync(() => api.register(line.id, { from, to }), [line.id, from, to])
+  const data = rows.data ?? []
+  const total = data.reduce((a, r) => a + (r.debit_cents - r.credit_cents), 0)
+  // Income and equity sit the other way up: a credit is a plus.
+  const sign = line.type === 'revenue' || line.type === 'liability' || line.type === 'net_assets'
+    ? -1 : 1
+
+  return (
+    <Drawer title={line.name}
+            subtitle={`${line.code} — ` + (isPL
+              ? `the year so far, ${fmtDate(yearStart)} to ${fmtDate(to)}`
+              : `everything up to ${fmtDate(to)}`)}
+            onClose={onClose}
+            footer={<button onClick={onClose}>Close</button>}>
+      <ErrorBar error={rows.error} />
+
+      {rows.loading ? (
+        <p className="muted">Looking...</p>
+      ) : data.length === 0 ? (
+        <p className="muted">
+          {line.isParent
+            ? 'Nothing was posted to this heading directly — the figure is the total of the '
+              + 'accounts beneath it. Click one of those to see its transactions.'
+            : 'Nothing went through this account in these dates.'}
+        </p>
+      ) : (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th style={{ width: 92 }}>Date</th>
+                <th>Who / what</th>
+                <th>Other side</th>
+                <th className="num" style={{ width: 100 }}>Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.map((r) => (
+                <tr key={r.line_id}>
+                  <td className="nowrap small">{fmtDate(r.entry_date)}</td>
+                  <td>
+                    <strong>{r.payee || r.memo || '--'}</strong>
+                    {r.payee && r.memo && r.memo.trim() !== r.payee.trim() && (
+                      <div className="muted small">{r.memo}</div>
+                    )}
+                    {r.reference && <div className="muted small mono">{r.reference}</div>}
+                  </td>
+                  <td className="small muted">{r.other_accounts ?? '--'}</td>
+                  <td className="num">
+                    {fmtMoney(sign * (r.debit_cents - r.credit_cents))}
+                  </td>
+                </tr>
+              ))}
+              <tr style={{ borderTop: '2px solid var(--line)' }}>
+                <td colSpan={3}><strong>{data.length} transaction{data.length === 1 ? '' : 's'}</strong></td>
+                <td className="num"><strong>{fmtMoney(sign * total)}</strong></td>
+              </tr>
+            </tbody>
+          </table>
+          <p className="muted small">
+            Open the Money screen to change any of these.
+          </p>
+        </>
+      )}
+    </Drawer>
   )
 }

@@ -281,3 +281,7 @@ table.qb td.num:last-child, table.qb th.num:last-child { padding-left: 14px; }
   .qb-sheet + .qb-sheet { break-before: page; }
   .page-three { break-before: page; }
 }
+
+/* A statement row you can click through to the transactions behind it. */
+tr.pickable:hover td { background: var(--hover, rgba(0, 0, 0, 0.035)); }
+@media print { tr.pickable { cursor: auto; } }

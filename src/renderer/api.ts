@@ -185,6 +185,8 @@ export interface StatementSection {
 export interface Statement {
   from: string
   to: string
+  /** First day of the club's financial year containing `to`. */
+  yearStart: string
   balanceSheet: {
     assets: StatementSection
     liabilities: StatementSection
