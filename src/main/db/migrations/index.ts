@@ -9,6 +9,7 @@ import users007 from './007_users.sql?raw'
 import recovery008 from './008_recovery.sql?raw'
 import fingerprint009 from './009_import_fingerprint.sql?raw'
 import fundraising010 from './010_fundraising.sql?raw'
+import startup011 from './011_startup_funds.sql?raw'
 
 /** Bundled at build time so the packaged app has no SQL files to locate on disk. */
 export const MIGRATIONS: Migration[] = [
@@ -21,5 +22,6 @@ export const MIGRATIONS: Migration[] = [
   { version: 7, name: '007_users', sql: users007 },
   { version: 8, name: '008_recovery', sql: recovery008 },
   { version: 9, name: '009_import_fingerprint', sql: fingerprint009 },
-  { version: 10, name: '010_fundraising', sql: fundraising010 }
+  { version: 10, name: '010_fundraising', sql: fundraising010 },
+  { version: 11, name: '011_startup_funds', sql: startup011 }
 ]

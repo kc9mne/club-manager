@@ -20,6 +20,8 @@ export interface StatementLine {
   isBank: boolean
   /** Shown apart from ordinary running; inherited from the group above. */
   fundraising: boolean
+  /** A change float out at an event: club money, neither income nor expense. */
+  startupFunds: boolean
   opening: number
   periodDebit: number
   periodCredit: number
@@ -149,6 +151,7 @@ function buildSection(
       isParent: kids.length > 0,
       isBank: a.is_bank === 1,
       fundraising: inherited || a.fundraising === 1,
+      startupFunds: a.startup_funds === 1,
       opening: 0, periodDebit: 0, periodCredit: 0, period: 0, closing: 0, ytd: 0
     }
     lines.push(line)

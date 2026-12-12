@@ -608,6 +608,17 @@ function profitLossRows(s: Statement, compact = false): SheetRow[] {
            rule: 'single', total: true })
   }
 
+  // A change float still out at an event is club money sitting in a cash box.
+  // It belongs on the balance sheet, not in either total here -- but saying so
+  // beats leaving a treasurer to wonder why the bank looks light.
+  const floatOut = s.balanceSheet.assets.lines
+    .filter((l) => l.startupFunds)
+    .reduce((a, l) => a + l.closing, 0)
+  if (floatOut !== 0) {
+    push({ key: 'float', label: 'Startup funds still out at an event', indent: 2,
+           month: null, amount: floatOut })
+  }
+
   blank('g4')
   push({ key: 'netall', label: 'Total Net Income', indent: 1,
          month: income.month - expense.month + fundIn.month - fundOut.month,

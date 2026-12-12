@@ -20,13 +20,14 @@ interface Draft {
   type: AccountType
   is_bank: boolean
   fundraising: boolean
+  startup_funds: boolean
   description: string
   active: boolean
 }
 
 const emptyDraft = (type: AccountType): Draft => ({
   parent_id: '', code: '', name: '', type, is_bank: false, fundraising: false,
-  description: '', active: true
+  startup_funds: false, description: '', active: true
 })
 
 /** Depth-first within a type, so children sit under their parent. */
@@ -69,6 +70,7 @@ export default function Accounts() {
       type: a.type,
       is_bank: a.is_bank === 1,
       fundraising: a.fundraising === 1,
+      startup_funds: a.startup_funds === 1,
       description: a.description ?? '',
       active: a.active === 1
     })
@@ -117,6 +119,7 @@ export default function Accounts() {
                     <td style={{ width: 150 }}>
                       {a.is_bank === 1 && <Chip kind="ok">bank account</Chip>}
                       {a.fundraising === 1 && <Chip kind="mute">fundraising</Chip>}
+                      {a.startup_funds === 1 && <Chip kind="mute">event float</Chip>}
                       {a.active === 0 && <Chip kind="mute">retired</Chip>}
                     </td>
                   </tr>
@@ -168,6 +171,7 @@ function AccountDrawer({ draft, setDraft, accounts, onClose, onSaved, onError }:
         type: draft.type,
         is_bank: draft.is_bank ? 1 : 0,
         fundraising: draft.fundraising ? 1 : 0,
+        startup_funds: draft.startup_funds ? 1 : 0,
         description: draft.description.trim() || null,
         active: draft.active ? 1 : 0
       }
@@ -255,6 +259,17 @@ function AccountDrawer({ draft, setDraft, accounts, onClose, onSaved, onError }:
           {parents.map((a) => <option key={a.id} value={a.id}>{a.code} - {a.name}</option>)}
         </select>
       </Field>
+
+      {draft.type === 'asset' && !draft.is_bank && (
+        <Field label=""
+               hint="Money taken out of the bank to make change at an event. It is not an expense -- it comes back in the deposit, and the statement says so while it is still out.">
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 400 }}>
+            <input type="checkbox" checked={draft.startup_funds} style={{ width: 'auto' }}
+                   onChange={(e) => set('startup_funds', e.target.checked)} />
+            This holds event startup funds (a change float)
+          </label>
+        </Field>
+      )}
 
       {draft.type === 'asset' && (
         <Field label="" hint="Tick this for a real bank account with a statement to reconcile against.">

@@ -111,6 +111,7 @@ export interface Account {
   type: AccountType
   is_bank: 0 | 1
   fundraising: 0 | 1
+  startup_funds: 0 | 1
   description: string | null
   sort_order: number
   active: 0 | 1
@@ -167,6 +168,8 @@ export interface StatementLine {
   isBank: boolean
   /** Fundraising, shown apart from ordinary running on the printed statement. */
   fundraising: boolean
+  /** A change float out at an event: club money, neither income nor expense. */
+  startupFunds: boolean
   opening: number
   period: number
   closing: number
