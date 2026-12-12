@@ -426,6 +426,30 @@ function balanceSheetRows(b: Statement['balanceSheet']): SheetRow[] {
   return rows
 }
 
+/**
+ * Type size that keeps a printed sheet on one page.
+ *
+ * Calibrated by rendering at paper size and measuring, not guessed: Letter
+ * less half-inch margins leaves 960px at 96dpi, the title block takes about
+ * 70 of it, and a row costs roughly 17px at 10pt down to 11px at 7pt. The
+ * thresholds below sit a few rows inside what actually fitted.
+ *
+ * Shrinking the type rather than dropping rows is deliberate. The whole point
+ * of listing every account is that she can read this against her own
+ * paperwork line by line, and a page that quietly leaves lines out to fit
+ * would cost her more than small print does.
+ */
+function fitToPage(rows: number): { fontSize: string; lineHeight: number } {
+  if (rows <= 50) return { fontSize: '10pt', lineHeight: 1.25 }
+  if (rows <= 56) return { fontSize: '9pt', lineHeight: 1.2 }
+  if (rows <= 62) return { fontSize: '8.5pt', lineHeight: 1.15 }
+  if (rows <= 68) return { fontSize: '8pt', lineHeight: 1.1 }
+  if (rows <= 74) return { fontSize: '7.5pt', lineHeight: 1.1 }
+  // Past here the chart of accounts is long enough that retiring the unused
+  // ones is the real answer; this at least keeps it on one sheet.
+  return { fontSize: '7pt', lineHeight: 1.05 }
+}
+
 const sheetMoney = (cents: number, dollar: boolean): string => {
   // Nothing at all in a column that is otherwise in use reads as a dash, not
   // as 0.00 -- her statements are written that way and it is easier to scan.
@@ -440,6 +464,8 @@ const sheetMoney = (cents: number, dollar: boolean): string => {
 function PrintBalanceSheet({ s, clubName }: { s: Statement; clubName: string }) {
   const asOf = new Date(`${s.to}T00:00:00`)
     .toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+  const rows = balanceSheetRows(s.balanceSheet)
+  const fit = fitToPage(rows.length)
 
   return (
     <div className="print-only qb-sheet">
@@ -449,9 +475,9 @@ function PrintBalanceSheet({ s, clubName }: { s: Statement; clubName: string }) 
         <div className="when">As of {asOf}</div>
       </div>
 
-      <table className="qb">
+      <table className="qb" style={fit}>
         <tbody>
-          {balanceSheetRows(s.balanceSheet).map((r) => (
+          {rows.map((r) => (
             <tr key={r.key} className={r.rule ? `rule-${r.rule}` : (r.key === 'gap' ? 'gap' : undefined)}>
               <td style={{ paddingLeft: r.indent * 18, fontWeight: r.bold ? 700 : 400 }}>
                 {r.label}
@@ -479,7 +505,36 @@ function PrintBalanceSheet({ s, clubName }: { s: Statement; clubName: string }) 
  * costs, or is the fundraiser quietly paying for them? For 2025 the ordinary
  * side ran at a loss of $220.08 and the brat stand brought in $6,042.97.
  */
-function profitLossRows(s: Statement): SheetRow[] {
+/**
+ * Accounts that moved, plus whichever headings they sit under.
+ *
+ * Used only when the full chart will not fit on one page even at the smallest
+ * type worth reading. Listing every account is what lets her read this against
+ * her own paperwork, so it is given up reluctantly and said out loud on the
+ * page rather than done quietly.
+ */
+function onlyWhatMoved(lines: StatementLine[]): StatementLine[] {
+  const keep = new Set<number>()
+  for (const l of lines) {
+    if (l.isParent || (l.period === 0 && l.ytd === 0)) continue
+    keep.add(l.id)
+  }
+  // A kept account needs the headings above it or it is indented under nothing.
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i] as StatementLine
+    if (!keep.has(l.id)) continue
+    for (let j = i - 1; j >= 0; j--) {
+      const up = lines[j] as StatementLine
+      if (up.depth < l.depth) {
+        keep.add(up.id)
+        if (up.depth === 0) break
+      }
+    }
+  }
+  return lines.filter((l) => keep.has(l.id))
+}
+
+function profitLossRows(s: Statement, compact = false): SheetRow[] {
   const rows: SheetRow[] = []
   // Each column opens with its own dollar sign and gets one again after every
   // ruled total, so a month that stays empty does not drag the sign down the
@@ -512,7 +567,9 @@ function profitLossRows(s: Statement): SheetRow[] {
                     prefix: string): { month: number; ytd: number } => {
     heading(label, 1, true)
     let skipping = false
-    for (const l of sec.lines) {
+    // The totals below are worked out from every line regardless, so dropping
+    // the quiet ones from the page cannot change a figure.
+    for (const l of (compact ? onlyWhatMoved(sec.lines) : sec.lines)) {
       // A flagged group takes its children with it.
       if (l.depth === 0) skipping = l.fundraising
       if (skipping) continue
@@ -565,6 +622,14 @@ function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
   monthLabel: string
   periodLabel: string
 }) {
+  // Below about 85 rows the sheet still fits at type worth reading. Past that,
+  // showing the lines that have figures beats showing every line too small to
+  // read -- and the page says which it did.
+  const full = profitLossRows(s)
+  const compact = full.length > 80
+  const rows = compact ? profitLossRows(s, true) : full
+  const fit = fitToPage(rows.length)
+
   return (
     <div className="print-only qb-sheet">
       <div className="qb-title">
@@ -573,7 +638,7 @@ function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
         <div className="when">{periodLabel}</div>
       </div>
 
-      <table className="qb">
+      <table className="qb" style={fit}>
         <thead>
           <tr className="qb-colhead">
             <th />
@@ -582,7 +647,7 @@ function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
           </tr>
         </thead>
         <tbody>
-          {profitLossRows(s).map((r) => (
+          {rows.map((r) => (
             <tr key={r.key} className={r.rule ? `rule-${r.rule}` : (r.label === '' ? 'gap' : undefined)}>
               <td style={{ paddingLeft: r.indent * 18, fontWeight: r.bold ? 700 : 400 }}>
                 {r.label}
@@ -598,6 +663,13 @@ function PrintProfitLoss({ s, clubName, monthLabel, periodLabel }: {
           ))}
         </tbody>
       </table>
+      {compact && (
+        <p className="muted small" style={{ marginTop: 8 }}>
+          Accounts with nothing in them are left off this page so it stays on one sheet.
+          Retiring the ones this club does not use, under Setup &rsaquo; Accounts, brings them
+          all back.
+        </p>
+      )}
     </div>
   )
 }

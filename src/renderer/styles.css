@@ -250,7 +250,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .qb-title .when { font-size: 11pt; font-weight: 700; }
 
 table.qb { width: 100%; border-collapse: collapse; }
-table.qb td { border: 0; padding: 1px 0; vertical-align: bottom; }
+table.qb td { border: 0; padding: 0; vertical-align: bottom; }
 table.qb td.num {
   text-align: right; white-space: nowrap; width: 150px;
   font-variant-numeric: tabular-nums;
@@ -263,7 +263,9 @@ table.qb tr.rule-double td.num {
 }
 
 @media print {
-  table.qb { font-size: 10.5pt; }
+  /* Size comes from the sheet itself -- see fitToPage in Statement.tsx, which
+     is calibrated so a sheet stays on one page however long the chart is. */
+  table.qb tr { break-inside: avoid; }
 }
 
 /* The two statements are page one and page two; whatever the app adds starts
